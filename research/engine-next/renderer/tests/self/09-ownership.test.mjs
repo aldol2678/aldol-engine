@@ -201,7 +201,11 @@ test('O-03 C-01 receipts: only a synchronous primitive other than false confirms
   assert.equal(unhandled, 0);
 });
 
-test('O-04 C-02 synchronous throw / thenable / non-boolean grant: reserved id quarantined as unknown, charged, never reused', () => {
+// M0.1F CONTRACT REVISION CR-F01 (docs/CONTRACT_M0.1F.md, E01): an allocation answered by a thenable is
+// in flight until the thenable settles, and owns() is not asked before that. M0.1D expected the
+// 'thenable' case to resolve through owns() synchronously, before its Promise settled; that expectation
+// is now checked AFTER settlement (unchanged values), and a new pre-settlement expectation is added.
+test('O-04 C-02 synchronous throw / thenable / non-boolean grant: reserved id quarantined as unknown, charged, never reused', async () => {
   for (const [mode, onDevice, cause] of [
     ['throw-before', false, 'ALLOC_THREW'], ['throw-after', true, 'ALLOC_THREW'], ['thenable', true, 'ALLOC_ASYNC'], ['value', true, 'ALLOC_NOT_A_GRANT'],
   ]) {
@@ -221,6 +225,17 @@ test('O-04 C-02 synchronous throw / thenable / non-boolean grant: reserved id qu
     assert.ok(dev.live.has(unknownId) === onDevice, `${mode}: the unknown object is untouched`);
     assert.notEqual(t.ledger().find((e) => e.status === 'committed').id, unknownId, `${mode}: the reserved id is not reused`);
     t.free(next);
+    if (mode === 'thenable') {
+      // CR-F01 (new): before settlement the reservation stays, owns() is not asked, nothing is freed
+      const ownsBefore = dev.calls.owns;
+      assert.deepEqual({ ...t.retryOrphans() }, { attempted: 0, released: 0, remaining: 1 }, `${mode}: in flight`);
+      assert.equal(dev.calls.owns, ownsBefore, `${mode}: owns() not asked while in flight`);
+      assert.equal(t.stats().allocInFlightSkips, 1);
+      assert.equal(t.stats().heldBytes, 30, `${mode}: still charged while in flight`);
+      await tick();
+      assert.equal(t.stats().allocInFlightCount, 0, `${mode}: settled`);
+    }
+    // M0.1D expectation, unchanged (for 'thenable' now after settlement)
     assert.deepEqual({ ...t.retryOrphans() }, { attempted: 1, released: 1, remaining: 0 }, mode);
     assert.equal(onDevice ? t.stats().unknownResolvedHeld : t.stats().unknownResolvedAbsent, 1, mode);
     assertOwnership(t, dev, `${mode} resolved`);

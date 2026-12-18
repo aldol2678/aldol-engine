@@ -2,6 +2,7 @@
 // Each mutant deliberately breaks ONE contract rule in a throw-away copy of src/. The self-test
 // suite must then FAIL ("killed"). A mutant that survives is a gap in the tests and is reported.
 // Usage: node tools/mutation-check.mjs <empty-work-dir> [FROM TO]   e.g. ... M01 M30
+//   (ids compare as strings: M100..M108 lie inside the default M00..M99 range; M10 M109 selects M10..M109)
 //   Never modifies the package itself. FROM/TO select an inclusive id range so that the check can be
 //   run in several short steps (the full list takes a few minutes).
 import { cpSync, readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
@@ -116,11 +117,22 @@ const MUTANTS = [
   ['M92', 'resources.mjs', '    this.#serial = serial; // the reserved id is burnt: never handed out again\n', '', 'C-02: the reserved id of an unknown allocation is reused'],
   ['M93', 'resources.mjs', "    if (answer === false) return 'absent';", "    if (answer !== true) return 'absent';", 'C-02: an unclear owns() answer counts as absent'],
   ['M94', 'resources.mjs', "        if (owned === 'unknown') {", '        if (false) {', 'C-02: an unresolved unknown object is freed blindly'],
-  ['M95', 'resources.mjs', '    record.status = QuarantineStatus.UNKNOWN;\n    record.cause = how;', '    this.#orphans = this.#orphans.filter((o) => o !== record);\n    this.#orphanBytes -= record.bytes;\n    record.cause = how;', 'C-01: a settled thenable releases the ledger'],
-  ['M96', 'resources.mjs', '    if (this.#inHook) throw err(', '    if (false) throw err(', 'concurrency: a hook may re-enter the ledger'],
+  // M0.1F: M95/M96 patterns follow the rewritten settlement and lock code; the mutated rule is unchanged.
+  ['M95', 'resources.mjs', '    record.status = QuarantineStatus.UNKNOWN;\n    record.cause = `ASYNC_SETTLED_${how}`;', '    this.#orphans = this.#orphans.filter((o) => o !== record);\n    this.#orphanBytes -= record.bytes;\n    record.cause = `ASYNC_SETTLED_${how}`;', 'C-01: a settled thenable releases the ledger'],
+  ['M96', 'resources.mjs', '    if (this.#busy) {\n      this.#reentryRefusals++;', '    if (false) {\n      this.#reentryRefusals++;', 'concurrency: a hook may re-enter the ledger'],
   ['M97', 'backend.mjs', "      this.#toLost('OWNERSHIP_UNKNOWN', false);\n", '', 'C-02: the backend stays ready after an unknown allocation outcome'],
   ['M98', 'backend.mjs', '        if (after.unknownAllocs !== unknownMark) {', '        if (false) {', 'C-02: a failed open hides an unknown allocation outcome'],
   ['M99', 'resources.mjs', '    this.#orphanBytes += bytes;\n    return record;', '    return record;', 'C-01/C-02: quarantined objects are not charged against the budget'],
+  // M0.1F async transaction boundary (ids sort inside the default M00..M99 string range)
+  ['M100', 'resources.mjs', '        this.#allocInFlightSkips++;\n        remaining.push(orphan);\n        continue;\n', '', 'E01: owns() resolves an allocation that is still in flight'],
+  ['M101', 'resources.mjs', '      record.allocInFlight = true;\n', '', 'E01: an allocation answered by a thenable is not marked in flight'],
+  ['M102', 'resources.mjs', '        this.#flushObservers();\n        this.#drainSettlements();\n        this.#checkCounters();\n      } finally {\n        this.#busy = false;\n      }', '      } finally {\n        this.#busy = false;\n        this.#flushObservers();\n        this.#drainSettlements();\n      }', 'E02/E08: untrusted then() observed outside the operation lock'],
+  ['M103', 'resources.mjs', '    if (token.state !== \'open\') {', '    if (false) {', 'E03: settlement is not one-shot (duplicates applied)'],
+  ['M104', 'resources.mjs', '    if (record.attempt !== token) {', '    if (false) {', 'E03: a settlement is not matched to the current attempt'],
+  ['M105', 'resources.mjs', '    if (this.#busy) this.#settlements.push({ token, how });\n    else this.#applySettlement(token, how);', '    this.#applySettlement(token, how);', 'E02/E03: a settlement fired during an operation is applied in the middle of it'],
+  ['M106', 'resources.mjs', 'answer differently the second time.\n    const id = this.#deviceId(slot, entry.serial);', 'answer differently the second time.\n    const id = this.#deviceId(handle.slot, handle.serial);', 'E02: free() re-reads an untrusted handle for the device id'],
+  ['M107', 'resources.mjs', '      if (token.state === \'open\') token.state = \'void\';', '', 'E03: an unobservable attempt can still be settled'],
+  ['M108', 'resources.mjs', '    if (!this.#orphans.includes(record)) { this.#lateSettlements++;', '    if (false) { this.#lateSettlements++;', 'E03/E05: a late settlement is applied to a record no longer quarantined'],
 ];
 
 const testFiles = readdirSync(join(work, 'tests', 'self')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => join('tests', 'self', f));

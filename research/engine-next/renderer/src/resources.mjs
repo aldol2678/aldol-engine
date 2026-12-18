@@ -31,6 +31,27 @@
 // confirmation, and a settlement that arrives later never counts as one.
 // Each allocation reserves a unique device id (table, generation, slot, serial) before the hook runs;
 // an id whose outcome is unknown is never reused.
+//
+// M0.1F async transaction boundary (E01, E02/E08, E03; see docs/CONTRACT_M0.1F.md):
+//   * One operation lock. Every public mutation (alloc, commit, free, replace, settle, releaseAll,
+//     retryOrphans, bumpGeneration) holds it from its first read of untrusted input to its last state
+//     change. Anything that runs untrusted code while it is held (a device hook, a Proxy trap or an
+//     accessor on a handle or an answer, a `then` method) cannot re-enter: E_REENTRANT.
+//   * Untrusted `then` methods are never called in the middle of a state change. They are queued and
+//     called at the end of the operation, after every counter is final, still under the lock.
+//   * Each asynchronous attempt (an allocation answered by a thenable, a release answered by a
+//     thenable) gets a one-shot attempt token: unique operation id, kind, generation. A settlement is
+//     applied only if its token is still open AND is the record's current attempt AND the record is
+//     still quarantined. Duplicate, voided, stale and late settlements change nothing and are recorded
+//     as anomalies (bounded log). A settlement that arrives while the lock is held is queued and
+//     applied when the operation ends.
+//   * An allocation answered by a thenable is IN FLIGHT until that thenable settles. While it is in
+//     flight, owns() is not asked: a transient owns()=false is not proof of absence and owns()=true
+//     does not end the attempt. An unobservable allocation attempt never settles: it stays charged
+//     (permanent quarantine) until the device confirms its own loss or the host abandons it.
+//   Trust boundary: this is a bookkeeping guard inside one JS realm, not a sandbox. A driver or a Proxy
+//   can lie (owns(), receipts, settlements); the ledger then stays internally consistent and charged
+//   conservatively, but it cannot detect the lie and it never reclaims real GPU memory it cannot see.
 
 import { ContractError, ErrorCode } from './errors.mjs';
 
@@ -43,6 +64,7 @@ export const Scope = Object.freeze({ COMMITTED: 'committed', PENDING: 'pending',
 const SCOPES = Object.freeze(Object.values(Scope));
 
 export const LEDGER_LIST_MAX = 1024;
+export const ANOMALY_LOG_MAX = 64;
 
 const KIND = /^[a-z][a-z0-9-]{0,31}$/;
 let nextTableId = 1;
@@ -74,6 +96,7 @@ function thenOf(value) {
 }
 
 // Attaches settlement observers to a thenable. Returns false when it cannot be observed.
+// Only ever called from #flushObservers (end of an operation, operation lock held).
 function observe(info, value, onFulfilled, onRejected) {
   if (info === null || !info.thenable || info.then === null) return false;
   try {
@@ -124,7 +147,18 @@ export class ResourceTable {
   #orphansRecovered = 0;
   #orphansDroppedWithDevice = 0;
   #rolledBack = 0;
-  #inHook = false;
+  #busy = false; // M0.1F: operation lock, held for the whole of every public mutation
+  #observers = []; // M0.1F: { token, info, value } to observe at the end of the current operation
+  #settlements = []; // M0.1F: settlements that arrived while the lock was held
+  #opSeq = 0; // M0.1F: attempt token ids, unique per table
+  #anomalies = []; // M0.1F: bounded log of ignored settlements
+  #anomalyCount = 0;
+  #duplicateSettlements = 0;
+  #staleSettlements = 0;
+  #voidSettlements = 0;
+  #allocSettled = 0;
+  #allocInFlightSkips = 0;
+  #reentryRefusals = 0;
   #lastFree = null; // outcome of the last unconfirmed device release
   #unknownAllocs = 0;
   #asyncReceipts = 0;
@@ -186,19 +220,108 @@ export class ResourceTable {
     if (!Number.isSafeInteger(bytes) || bytes < 1) throw err(ErrorCode.BAD_CONFIG, 'RESOURCE_BYTES', 'bytes must be a positive integer');
   }
 
-  // Table mutations are not allowed from inside a device hook (a hook that calls back into the ledger
-  // would change it in the middle of an update).
-  #enter() {
-    if (this.#inHook) throw err(ErrorCode.REENTRANT, 'DEVICE_HOOK_REENTRY', 'the resource ledger was called from inside a device hook');
+  // M0.1F operation lock. Table mutations are not allowed while another one runs: not from a device
+  // hook, not from a `then` observer, not from a Proxy trap or accessor met while reading an untrusted
+  // value. The lock is held until every queued observer has been attached and every settlement that
+  // arrived meanwhile has been applied.
+  #run(fn) {
+    if (this.#busy) {
+      this.#reentryRefusals++;
+      throw err(ErrorCode.REENTRANT, 'DEVICE_HOOK_REENTRY', 'the resource ledger was called while another ledger operation (device hook, receipt observer, accessor or Proxy trap) was running');
+    }
+    this.#busy = true;
+    try {
+      return fn();
+    } finally {
+      try {
+        this.#flushObservers();
+        this.#drainSettlements();
+        this.#checkCounters();
+      } finally {
+        this.#busy = false;
+      }
+    }
   }
 
   #hook(fn, ...args) {
-    this.#inHook = true;
-    try {
-      return fn(...args);
-    } finally {
-      this.#inHook = false;
+    return fn(...args); // the caller holds the operation lock
+  }
+
+  // Counters can never go negative; if they ever did, the ledger is corrupt: fail loudly.
+  #checkCounters() {
+    if (this.#liveCount < 0 || this.#liveBytes < 0 || this.#orphanBytes < 0 || this.#pendingCount < 0 || this.#transientCount < 0
+      || this.#liveCount > this.#slots.length || this.#pendingCount + this.#transientCount > this.#liveCount) {
+      throw err(ErrorCode.INTERNAL, 'LEDGER_COUNTER_CORRUPT', 'resource ledger counters are inconsistent');
     }
+  }
+
+  // Opens a one-shot attempt token for an asynchronous answer and queues its observation.
+  #watch(record, kind, info, value) {
+    const token = { op: ++this.#opSeq, kind, record, generation: this.#generation, state: 'open' };
+    record.attempt = token;
+    this.#observers.push({ token, info, value });
+    return token;
+  }
+
+  // Calls queued untrusted `then` methods. Lock held, state final: a re-entrant call throws inside the
+  // observer and cannot change the ledger.
+  #flushObservers() {
+    while (this.#observers.length > 0) {
+      const { token, info, value } = this.#observers.shift();
+      if (token === null) {
+        observe(info, value, () => {}, () => {}); // owns() answered a thenable: only silence a rejection
+        continue;
+      }
+      const observed = observe(info, value, () => this.#onSettle(token, 'FULFILLED'), () => this.#onSettle(token, 'REJECTED'));
+      if (observed) continue;
+      this.#unobservable++;
+      if (token.state === 'open') token.state = 'void'; // can never settle; anything later is an anomaly
+      if (token.kind === 'release' && token.record.attempt === token) token.record.cause = 'ASYNC_RECEIPT_UNOBSERVABLE';
+    }
+  }
+
+  #onSettle(token, how) {
+    if (this.#busy) this.#settlements.push({ token, how });
+    else this.#applySettlement(token, how);
+  }
+
+  #drainSettlements() {
+    while (this.#settlements.length > 0) {
+      const { token, how } = this.#settlements.shift();
+      this.#applySettlement(token, how);
+    }
+  }
+
+  #anomaly(kind, token, how) {
+    this.#anomalyCount++;
+    this.#anomalies.push(Object.freeze({ kind, op: token.op, attempt: token.kind, id: token.record.id, generation: token.generation, how }));
+    if (this.#anomalies.length > ANOMALY_LOG_MAX) this.#anomalies.shift();
+  }
+
+  // One-shot settlement. Applied only to the current attempt of a record still in quarantine.
+  // Never releases the ledger: a release settlement only makes the record UNKNOWN (resolved through
+  // owns()), an allocation settlement only ends the in-flight state.
+  #applySettlement(token, how) {
+    if (token.state !== 'open') {
+      if (token.state === 'settled') { this.#duplicateSettlements++; this.#anomaly('DUPLICATE_SETTLEMENT', token, how); }
+      else { this.#voidSettlements++; this.#anomaly('VOID_SETTLEMENT', token, how); }
+      return;
+    }
+    token.state = 'settled';
+    const record = token.record;
+    if (!this.#orphans.includes(record)) { this.#lateSettlements++; this.#anomaly('LATE_SETTLEMENT', token, how); return; }
+    if (record.attempt !== token) { this.#staleSettlements++; this.#anomaly('STALE_SETTLEMENT', token, how); return; }
+    record.attempt = null;
+    record.settled = true;
+    if (token.kind === 'alloc') {
+      record.allocInFlight = false;
+      this.#allocSettled++;
+      return;
+    }
+    if (record.status !== QuarantineStatus.RELEASE_PENDING) { this.#staleSettlements++; this.#anomaly('STALE_SETTLEMENT', token, how); return; }
+    record.status = QuarantineStatus.UNKNOWN;
+    record.cause = `ASYNC_SETTLED_${how}`;
+    this.#asyncSettled++;
   }
 
   // Reservation -> device. Granted: returns. Refused: throws E_ALLOC_FAILED, nothing is charged.
@@ -221,16 +344,14 @@ export class ResourceTable {
     const cause = threw ? 'ALLOC_THREW' : info !== null && info.thenable ? 'ALLOC_ASYNC' : 'ALLOC_NOT_A_GRANT';
     this.#serial = serial; // the reserved id is burnt: never handed out again
     const record = this.#addQuarantine(id, kind, bytes, QuarantineStatus.UNKNOWN, cause);
-    if (info !== null && info.thenable && !observe(info, answer, () => this.#settledAlloc(record), () => this.#settledAlloc(record))) this.#unobservable++;
+    if (info !== null && info.thenable) {
+      // E01: in flight until the thenable settles; owns() is not asked before that
+      record.allocInFlight = true;
+      this.#watch(record, 'alloc', info, answer);
+    }
     this.#unknownAllocs++;
     this.#notePeak(this.#liveBytes + this.#orphanBytes);
     throw err(ErrorCode.OWNERSHIP_UNKNOWN, 'DEVICE_ALLOC_OUTCOME_UNKNOWN', `the device did not answer the allocation of ${bytes} bytes for ${kind} with true or false; ownership of ${id} is unknown and it stays charged`);
-  }
-
-  // An asynchronous allocation answer settled. It is only noted: ownership stays unknown.
-  #settledAlloc(record) {
-    if (this.#orphans.includes(record)) record.settled = true;
-    else this.#lateSettlements++;
   }
 
   // true only when the device confirmed the release synchronously. Otherwise #lastFree says why.
@@ -256,7 +377,7 @@ export class ResourceTable {
 
   #addQuarantine(id, kind, bytes, status, cause) {
     if (this.#orphans.some((o) => o.id === id)) throw err(ErrorCode.INTERNAL, 'QUARANTINE_DUPLICATE', `device id ${id} is already quarantined`);
-    const record = { id, kind, bytes, attempts: 1, status, cause, generation: this.#generation, settled: false };
+    const record = { id, kind, bytes, attempts: 1, status, cause, generation: this.#generation, settled: false, attempt: null, allocInFlight: false };
     this.#orphans.push(record);
     this.#orphanBytes += bytes;
     return record;
@@ -268,27 +389,13 @@ export class ResourceTable {
     record.status = outcome.status;
     record.cause = outcome.cause;
     record.settled = false;
+    record.attempt = null;
     if (outcome.status === QuarantineStatus.RELEASE_PENDING) {
+      // A release in flight. Its settlement, whatever the outcome, is not a confirmation: the record
+      // becomes UNKNOWN and is resolved through owns() (#applySettlement).
       this.#asyncReceipts++;
-      const settle = (how) => () => this.#settledRelease(record, how);
-      if (!observe(outcome.info, outcome.receipt, settle('ASYNC_SETTLED_FULFILLED'), settle('ASYNC_SETTLED_REJECTED'))) {
-        record.cause = 'ASYNC_RECEIPT_UNOBSERVABLE';
-        this.#unobservable++;
-      }
+      this.#watch(record, 'release', outcome.info, outcome.receipt);
     }
-  }
-
-  // A release in flight settled. Whatever the outcome, it is not a confirmation: the device may or
-  // may not still hold the object, so it becomes UNKNOWN and is resolved through owns().
-  #settledRelease(record, how) {
-    if (!this.#orphans.includes(record) || record.status !== QuarantineStatus.RELEASE_PENDING) {
-      this.#lateSettlements++;
-      return;
-    }
-    record.status = QuarantineStatus.UNKNOWN;
-    record.cause = how;
-    record.settled = true;
-    this.#asyncSettled++;
   }
 
   #quarantine(id, kind, bytes) {
@@ -319,7 +426,10 @@ export class ResourceTable {
    * Orphans count against both budgets: the device may still hold them.
    */
   alloc(kind, bytes, scope = Scope.COMMITTED) {
-    this.#enter();
+    return this.#run(() => this.#alloc(kind, bytes, scope));
+  }
+
+  #alloc(kind, bytes, scope) {
     this.#checkRequest(kind, bytes);
     if (!SCOPES.includes(scope)) throw err(ErrorCode.BAD_CONFIG, 'RESOURCE_SCOPE', 'invalid resource scope');
     if (this.#liveCount + this.#orphans.length + 1 > this.#maxResources) {
@@ -385,7 +495,10 @@ export class ResourceTable {
    * cache). No effect on a committed resource. A transient cannot be committed.
    */
   commit(handle) {
-    this.#enter();
+    return this.#run(() => this.#commit(handle));
+  }
+
+  #commit(handle) {
     const entry = this.#resolve(handle);
     if (entry.scope === Scope.TRANSIENT) throw err(ErrorCode.BAD_CONFIG, 'TRANSIENT_NOT_COMMITTABLE', 'a transient allocation cannot be committed');
     if (entry.scope === Scope.PENDING) {
@@ -401,12 +514,17 @@ export class ResourceTable {
    * orphan and E_RELEASE_FAILED is thrown.
    */
   free(handle) {
-    this.#enter();
+    return this.#run(() => this.#free(handle));
+  }
+
+  #free(handle) {
     const entry = this.#resolve(handle);
     const slot = dataField(handle, 'slot');
-    // handle.slot / handle.serial are own data properties here: #resolve checked them (no getter runs)
+    // M0.1F: the device id comes from the ledger (slot read once, serial from the entry), never from a
+    // second read of the handle: a Proxy handle could answer differently the second time.
+    const id = this.#deviceId(slot, entry.serial);
     const confirmed = this.#confirmRelease(() => {
-      this.#hooks.free(this.#deviceId(handle.slot, handle.serial));
+      this.#hooks.free(id);
     });
     this.#retire(slot, entry, confirmed);
     if (!confirmed) throw err(ErrorCode.RELEASE_FAILED, 'DEVICE_FREE_FAILED', 'the device did not confirm the release; the resource is quarantined');
@@ -419,7 +537,10 @@ export class ResourceTable {
    * A driver that cannot afford the overlap frees and allocates itself and accepts the gap.
    */
   replace(handle, bytes) {
-    this.#enter();
+    return this.#run(() => this.#replace(handle, bytes));
+  }
+
+  #replace(handle, bytes) {
     const entry = this.#resolve(handle);
     const slot = dataField(handle, 'slot');
     this.#checkRequest(entry.kind, bytes);
@@ -461,7 +582,10 @@ export class ResourceTable {
    * and counted in the returned report and in stats().
    */
   settle(failed = false) {
-    this.#enter();
+    return this.#run(() => this.#settle(failed));
+  }
+
+  #settle(failed) {
     let transientsFreed = 0;
     let rolledBack = 0;
     let committed = 0;
@@ -497,7 +621,10 @@ export class ResourceTable {
    * one is quarantined. Returns how many resources left the live set.
    */
   releaseAll({ deviceGone = false } = {}) {
-    this.#enter();
+    return this.#run(() => this.#releaseAll(deviceGone));
+  }
+
+  #releaseAll(deviceGone) {
     let released = 0;
     for (let slot = 0; slot < this.#slots.length; slot++) {
       const entry = this.#slots[slot];
@@ -533,7 +660,7 @@ export class ResourceTable {
     if (answer === true) return 'held';
     if (answer === false) return 'absent';
     const info = thenOf(answer);
-    if (info !== null && info.thenable) observe(info, answer, () => {}, () => {});
+    if (info !== null && info.thenable) this.#observers.push({ token: null, info, value: answer });
     return 'unknown';
   }
 
@@ -546,13 +673,22 @@ export class ResourceTable {
    * `attempted` counts records the device was asked about.
    */
   retryOrphans() {
-    this.#enter();
+    return this.#run(() => this.#retryOrphans());
+  }
+
+  #retryOrphans() {
     let attempted = 0;
     const before = this.#orphans.length;
     const remaining = [];
     for (const orphan of [...this.#orphans]) {
       if (orphan.status === QuarantineStatus.RELEASE_PENDING) {
         this.#inFlightSkips++;
+        remaining.push(orphan);
+        continue;
+      }
+      if (orphan.status === QuarantineStatus.UNKNOWN && orphan.allocInFlight) {
+        // E01: the allocation has not settled; no owns() answer can end it yet
+        this.#allocInFlightSkips++;
         remaining.push(orphan);
         continue;
       }
@@ -598,10 +734,11 @@ export class ResourceTable {
 
   /** Invalidates every outstanding handle. Only legal when nothing is live. */
   bumpGeneration() {
-    this.#enter();
-    if (this.#liveCount !== 0) throw err(ErrorCode.INTERNAL, 'GENERATION_BUMP_WITH_LIVE', 'release resources before bumping the generation');
-    this.#generation++;
-    return this.#generation;
+    return this.#run(() => {
+      if (this.#liveCount !== 0) throw err(ErrorCode.INTERNAL, 'GENERATION_BUMP_WITH_LIVE', 'release resources before bumping the generation');
+      this.#generation++;
+      return this.#generation;
+    });
   }
 
   /**
@@ -615,8 +752,18 @@ export class ResourceTable {
       const entry = this.#slots[slot];
       if (entry.live) out.push(Object.freeze({ id: this.#deviceId(slot, entry.serial), kind: entry.kind, bytes: entry.bytes, status: entry.scope }));
     }
-    for (const o of this.#orphans) out.push(Object.freeze({ id: o.id, kind: o.kind, bytes: o.bytes, status: o.status, attempts: o.attempts, cause: o.cause, generation: o.generation }));
+    for (const o of this.#orphans) {
+      out.push(Object.freeze({
+        id: o.id, kind: o.kind, bytes: o.bytes, status: o.status, attempts: o.attempts, cause: o.cause, generation: o.generation,
+        allocInFlight: o.allocInFlight, attempt: o.attempt === null ? null : o.attempt.op,
+      }));
+    }
     return Object.freeze(out);
+  }
+
+  /** M0.1F: the last ANOMALY_LOG_MAX ignored settlements (duplicate, void, stale, late). */
+  anomalies() {
+    return Object.freeze([...this.#anomalies]);
   }
 
   #countStatus(status) {
@@ -667,6 +814,15 @@ export class ResourceTable {
       unknownResolvedAbsent: this.#unknownResolvedAbsent,
       unknownResolvedHeld: this.#unknownResolvedHeld,
       unknownUnresolved: this.#unknownUnresolved,
+      // M0.1F: async transaction boundary
+      allocInFlightCount: this.#orphans.filter((o) => o.allocInFlight).length,
+      allocInFlightSkips: this.#allocInFlightSkips,
+      allocSettled: this.#allocSettled,
+      duplicateSettlements: this.#duplicateSettlements,
+      staleSettlements: this.#staleSettlements,
+      voidSettlements: this.#voidSettlements,
+      anomalyCount: this.#anomalyCount,
+      reentryRefusals: this.#reentryRefusals,
     });
   }
 }
