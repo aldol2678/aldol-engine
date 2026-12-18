@@ -125,10 +125,28 @@ async function S01() {
   await page.goto('chrome://gpu');
   await sleep(1500);
   r.chromeGpuPage = await page.evaluate(() => {
-    const host = document.querySelector('info-view');
-    const root = host && host.shadowRoot ? host.shadowRoot : document.body;
-    return root.innerText || document.body.innerText;
+    const iv = document.querySelector('info-view');
+    if (!iv || !iv.shadowRoot) return document.body.innerText;
+    const walk = (n) => {
+      let s = '';
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) s += c.textContent;
+        else if (c.nodeType === 1) {
+          if (c.shadowRoot) s += walk(c.shadowRoot);
+          s += walk(c);
+          if (['TR', 'DIV', 'LI', 'H3', 'P'].includes(c.tagName)) s += '\n';
+          else if (c.tagName === 'TD') s += '\t';
+        }
+      }
+      return s;
+    };
+    return walk(iv.shadowRoot);
   }).catch((e) => `unavailable: ${e.message}`);
+  const gpuLine = (key) => r.chromeGpuPage.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).find((l) => l.startsWith(key)) || '';
+  r.chromeGpu = { displayType: gpuLine('Display type'), glImplementation: gpuLine('GL implementation parts'), glRenderer: gpuLine('GL_RENDERER'), glVersion: gpuLine('GL_VERSION'), webglStatus: gpuLine('* WebGL:'), webgl2Status: gpuLine('* WebGL2:'), gpu0: gpuLine('GPU0') };
+  const cmd = (r.chromeVersionPage.split('\n').find((l) => l.startsWith('Command Line')) || '');
+  r.effectiveCommandLine = cmd.replace(/^Command Line\s*/, '');
+  r.effectiveGpuSwitches = r.effectiveCommandLine.split(/\s+/).filter((t) => /angle|swiftshader|gpu|use-gl|headless|user-data-dir/.test(t));
   await page.screenshot({ path: join(OUT, 'shots/S01-chrome-gpu.png'), fullPage: true });
   await page.goto(server.origin + CANDIDATE);
   r.bootMs = await waitBoot(page, CANDIDATE);
@@ -147,6 +165,7 @@ async function S01() {
   r.checks.noBootError = info.bootError === null;
   r.checks.webgl2Context = ri.isWebGL2 === true && info.contextIsWebGL2 === true && String(ri.version).startsWith('WebGL 2.0');
   r.checks.swiftShaderRenderer = /SwiftShader/i.test(String(ri.unmaskedRenderer));
+  r.checks.chromeGpuConfirmsSwiftShader = /ANGLE_SWIFTSHADER/.test(r.chromeGpu.displayType) && /SwiftShader/.test(r.chromeGpu.glRenderer);
   r.checks.notFallback = info.select && info.select.backend === 'webgl2' && info.driverDebug.counters.opens === 1;
   r.checks.framesPresented = info.lastPresent && info.lastPresent.ok === true && info.driverDebug.counters.draws > 10;
   r.checks.noConsoleErrors = w.errors().length === 0;

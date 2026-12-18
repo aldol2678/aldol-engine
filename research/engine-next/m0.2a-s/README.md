@@ -34,8 +34,11 @@ npm pack three@0.187.0 && tar xzf three-0.187.0.tgz   # baseline page's three.js
 research/engine-next/m0.2a-s/tools/run-evidence.sh /tmp/m02as-evidence "$PWD/package/build"
 ```
 
-Browser flags: `--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist`,
-`channel: 'chromium'` (new headless). Preview server: `127.0.0.1` only, read-only. The baseline's
+Browser flags requested: `--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist`,
+`channel: 'chromium'` (new headless). Chrome's effective command line (chrome://version, kept in the
+evidence) shows `--use-angle=swiftshader-webgl` in place of the requested `--use-angle` value; the
+renderer is confirmed from the page (`WEBGL_debug_renderer_info`) and chrome://gpu
+(`Display type: ANGLE_SWIFTSHADER`), not from the flags. Preview server: `127.0.0.1` only, read-only. The baseline's
 unpkg import of three@0.187.0 is answered from the local copy; every other external request is
 aborted and logged.
 
