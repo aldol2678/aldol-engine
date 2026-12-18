@@ -1,0 +1,13 @@
+{
+  "name": "aldol-engine-next-m0.1d-device-ownership-hardening",
+  "version": "0.1.2-lab",
+  "private": true,
+  "description": "ALDOL ENGINE NEXT M0.1D DEVICE OWNERSHIP HARDENING — Gate A research candidate (follow-up to M0.1B after independent reverification M0.1C), NON-CANONICAL, not a product package",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test tests/self/*.test.mjs",
+    "example": "node examples/minimal.mjs",
+    "all": "bash tools/run-all.sh"
+  }
+}

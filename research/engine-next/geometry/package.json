@@ -1,0 +1,18 @@
+{
+  "name": "aldol-engine-next-m1.0-geometry-lab",
+  "version": "1.0.0-lab",
+  "description": "ALDOL ENGINE NEXT M1.0 GEOMETRY LAB - isolated CPU-only research package (WORKING / NON-CANONICAL / Gate A research only). Not connected to the engine. Not a renderer.",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": { "node": ">=20" },
+  "exports": { ".": "./src/index.mjs" },
+  "scripts": {
+    "test": "node --test tests/self/*.test.mjs",
+    "example": "node examples/minimal.mjs",
+    "golden": "node tools/make-golden.mjs",
+    "mutation": "node tools/mutation-check.mjs",
+    "measure": "node --expose-gc tools/measure.mjs",
+    "all": "bash tools/run-all.sh"
+  }
+}

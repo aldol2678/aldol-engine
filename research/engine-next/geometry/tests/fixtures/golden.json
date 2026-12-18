@@ -1,0 +1,25 @@
+{
+  "note": "recorded by tools/make-golden.mjs on the author machine; little-endian host",
+  "meshes": {
+    "grid": "33126ec76304947fb4ec065e35ced8f6fee5c231a568d2da6fca3a839c98b588",
+    "terrain": "2f1a5bf4ac36ede0ab9ccbda83e553894a75d07395807c74642378e10407eca1",
+    "sphere": "9929ad779679b9c224e5efe39978e56202ab52232977de670f21de4cf8d5540f",
+    "roughSphere": "e56286ff37306e6b9f06bd8e8075e7c60bbb980d402f8ee10c71c4f6d39e4dc2",
+    "building": "70bcd8361546e0453efcaaea439d8e3105b4c7f007e9f4854aaa4b028f83edc9",
+    "terrainLarge": "8ba57fc5f7aea4fbac93c36751d2a52abd4fc273ba0ca90ee2b8aec190c0cb73"
+  },
+  "hierarchies": {
+    "grid": "fc15557bc712bee556bca7d444a5dabcc3f178a2475a1b0873e8920696900975",
+    "terrain": "e7724bb8b59621fe242d5d0d0ae8783e177abb860a9d0597799c0e5454a38e37",
+    "sphere": "2899b811a39e4edca7432dfb062f8ab0f9a33709a1f0d3329d06fc45a325b3aa",
+    "roughSphere": "e4429caf316757e5f6e86771549d75f014f4d88c21b48728cd47abd8c7b143da",
+    "building": "2f8ec29bec792389bc29b3bf4b4e6edece098a6661aede2c59d4ee2ad0ae09d9",
+    "terrainLarge": "36064a19e09448ffff6865702dafc34d6f9a72dabc97fc32b1c4fab1f1fb955e"
+  },
+  "rngFirst4": [
+    3045701597,
+    3275311463,
+    304015270,
+    1142737805
+  ]
+}
