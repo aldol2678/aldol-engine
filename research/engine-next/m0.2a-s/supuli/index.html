@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="robots" content="noindex">
+<title>수풀리 — M0.2A-S WebGL2 어댑터 (연구용 격리 프리뷰)</title>
+<style>
+  #gfx-overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(10, 20, 14, 0.72); color: #fff; font: 600 18px/1.5 system-ui, sans-serif; text-align: center; z-index: 50; padding: 24px; }
+  #gfx-overlay.show { display: flex; }
+  #gfx-overlay button { margin-top: 12px; font: inherit; padding: 6px 18px; border-radius: 8px; border: 0; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="gfx-overlay" role="alert" aria-live="assertive"><div id="gfx-msg"></div></div>
+<script type="module">
+// WORKING / NON-CANONICAL — M0.2A-S research candidate (branch research/m0.2a-s).
+// Supuli on the Gate A renderer contract (RenderHost + RendererBackend) with a raw WebGL2 driver.
+// The baseline games/supuli/index.html (three.js) is untouched and stays the comparison reference.
+// Sim, rng stream, bark rng consumption, input mapping and save format v4 are the baseline's.
+import { createAudioManager } from "../../../../src/render/audio.js";
+import {
+  installHudCss, createHudPanel, createBark, createPrompt, createHelp,
+  createRoundButton, bindMute, renderQuests, setSaveText, setPosText,
+} from "../../../../src/render/hud.js";
+import { createSim } from "../../../../src/render/sim-loader.js";
+import { createInitialState, step, simulate, STEP } from "../../../../src/core/sim.js";
+import { validateWorldManifest, worldToSim } from "../../../../src/core/worldforge.js";
+import { RenderHost, RendererBackend, createRenderFrame, RECOVERY_CONFIRMATION, ABANDON_CONFIRMATION } from "../../renderer/src/index.mjs";
+import { createWebGL2Driver, DRIVER_KIND } from "../src/webgl2-driver.mjs";
+import { buildSupuliKinds, buildSupuliFrameInput } from "../src/supuli-scene.mjs";
+import { stepTick, createLoopMemory, savePayload, applySave } from "../src/supuli-loop.mjs";
+
+const SEED = "supuli-m1";
+// Same save format (v4) as the baseline, under a separate key so the preview never touches the
+// baseline's save slot.
+const SAVE_KEY = "aldol-engine.supuli-m02as.save.v4";
+const params = new URLSearchParams(location.search);
+const RECOVERY_TIMEOUT_FRAMES = Number.parseInt(params.get("recoveryTimeoutFrames") ?? "300", 10);
+const FAULTS = params.get("faultRecoveryOpen") === "1" ? { failOpenAfter: 1 } : {}; // test-only
+const LOG_MAX = 20000;
+
+const overlay = document.getElementById("gfx-overlay");
+const overlayMsg = document.getElementById("gfx-msg");
+function showOverlay(text, withReload = false) {
+  overlayMsg.textContent = text;
+  if (withReload) {
+    const btn = document.createElement("button");
+    btn.id = "gfx-reload";
+    btn.textContent = "새로고침";
+    btn.addEventListener("click", () => location.reload(), { once: true });
+    overlayMsg.appendChild(document.createElement("br"));
+    overlayMsg.appendChild(btn);
+  }
+  overlay.classList.add("show");
+}
+function hideOverlay() { overlay.classList.remove("show"); }
+
+const qa = { bootError: null, timeline: [], barkLog: [], tickInputs: [], presentErrors: [] };
+window.__M02AS__ = qa;
+const note = (type, extra = {}) => { qa.timeline.push({ type, tick: state ? state.tick : null, ...extra }); };
+let state = null;
+
+// --- WebGL2 or nothing (no WebGL1 / 2D / software-canvas fallback) ---
+const canvas = document.createElement("canvas");
+canvas.id = "m02as-canvas";
+canvas.style.cssText = "display:block;width:100vw;height:100vh;touch-action:none";
+document.getElementById("app").appendChild(canvas);
+const gl = canvas.getContext("webgl2", { antialias: true, alpha: false, depth: true });
+if (!gl) {
+  qa.bootError = "NO_WEBGL2";
+  showOverlay("이 브라우저에서 WebGL2를 사용할 수 없어 시작하지 않습니다. (WebGL1 대체 경로 없음)");
+  throw new Error("M0.2A-S: WebGL2 unavailable");
+}
+const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+qa.renderInfo = {
+  isWebGL2: gl instanceof WebGL2RenderingContext,
+  version: gl.getParameter(gl.VERSION),
+  shadingLanguage: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
+  renderer: gl.getParameter(gl.RENDERER),
+  vendor: gl.getParameter(gl.VENDOR),
+  unmaskedRenderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+  unmaskedVendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : null,
+  contextAttributes: gl.getContextAttributes(),
+  loseContextExtension: !!gl.getExtension("WEBGL_lose_context"),
+};
+
+// --- load the WorldForge manifest (same file as the baseline) ---
+const manifest = await fetch("../../../../games/supuli/world.json").then((r) => r.json());
+const validation = validateWorldManifest(manifest);
+if (!validation.valid) {
+  qa.bootError = "WORLD_INVALID";
+  showOverlay("world.json invalid");
+  throw new Error("world manifest invalid");
+}
+const world = worldToSim(manifest);
+
+// --- HUD (shared kit, same layout as the baseline) ---
+installHudCss("forest");
+const panel = createHudPanel({
+  id: "hud",
+  title: "수풀리 — M0.2A-S WebGL2 (연구용)",
+  rows: [
+    "zone",
+    { tag: "div", className: "hpbar", html: '<div id="hpfill"></div>' },
+    "hp",
+    { id: "quests", tag: "div", collapsible: true },
+    { id: "npc-state", collapsible: true },
+    { id: "pos", collapsible: true },
+    { id: "save-state", collapsible: true },
+  ],
+});
+const bark = createBark();
+const prompt = createPrompt("E: 대화하기");
+createHelp("WASD/방향키 이동 · E 대화 · 스페이스바 공격 · 드래그 이동(터치)", "right");
+const STATE_LABEL = { patrol: "순찰", chase: "추격", approach: "다가옴", flee: "도망", defeated: "처치됨" };
+
+// --- sim: WASM with JS fallback, same loader and rng stream as the baseline ---
+const sim = await createSim({ kind: "supuli", seed: SEED, rngSeed: SEED + "::bark", world, js: { createInitialState, step } });
+state = sim.state;
+const saved = (() => { try { return JSON.parse(localStorage.getItem(SAVE_KEY)); } catch { return null; } })();
+if (applySave(state, saved, world)) setSaveText(panel.slots["save-state"], "불러옴", "저장됨");
+sim.loadState(state);
+state = sim.state;
+const memory = createLoopMemory(state);
+qa.bootTick = state.tick;
+qa.bootHash = sim.hash();
+
+// --- renderer: Gate A contract host with exactly one backend, chosen explicitly ---
+const { driver, debug } = createWebGL2Driver({ canvas, gl, kinds: buildSupuliKinds(world), scene: { background: 0x9fc5e8, fog: [30, 70] }, faults: FAULTS });
+let backendRef = null;
+const host = new RenderHost({ webgl2: () => (backendRef = new RendererBackend(driver)) });
+const dpr = () => Math.min(devicePixelRatio, 2);
+const selected = host.select("webgl2", { width: innerWidth, height: innerHeight, dpr: dpr() });
+qa.select = selected.ok ? selected.value : selected.error;
+if (!selected.ok) {
+  qa.bootError = "SELECT_FAILED:" + selected.error.code + ":" + selected.error.reason;
+  showOverlay("렌더러를 시작하지 못했습니다: " + selected.error.code + " (" + selected.error.reason + ")");
+  throw new Error(qa.bootError);
+}
+
+// --- input (every listener on one AbortController: removed together on a safe stop) ---
+const life = new AbortController();
+const on = (target, type, fn, opts = {}) => target.addEventListener(type, fn, { ...opts, signal: life.signal });
+const gfx = { lost: false, losses: 0, recoveries: 0, lostFrames: 0, stopped: false, fatal: null, firstFrameAfterRecovery: null, awaitingFirstFrame: false, droppedInputEvents: 0 };
+let dragStart = null;
+const keys = {};
+let interactPressed = false;
+let attackPressed = false;
+let touchVec = { x: 0, y: 0 };
+function clearInput() {
+  for (const k of Object.keys(keys)) delete keys[k];
+  interactPressed = false;
+  attackPressed = false;
+  touchVec = { x: 0, y: 0 };
+  dragStart = null;
+}
+on(window, "keydown", (e) => {
+  if (gfx.lost || gfx.stopped) { gfx.droppedInputEvents++; return; } // policy: input during loss is dropped
+  keys[e.key.toLowerCase()] = true;
+  if (e.key.toLowerCase() === "e") interactPressed = true;
+  if (e.code === "Space") { attackPressed = true; e.preventDefault(); }
+});
+const audio = createAudioManager();
+audio.setMuted(localStorage.getItem("aldol-engine.audio.muted") === "1");
+on(window, "pointerdown", () => audio.startBgm(), { once: true });
+on(window, "keydown", () => audio.startBgm(), { once: true });
+on(window, "keyup", (e) => { keys[e.key.toLowerCase()] = false; });
+on(canvas, "pointerdown", (e) => { if (gfx.lost) { gfx.droppedInputEvents++; return; } dragStart = { x: e.clientX, y: e.clientY }; });
+on(canvas, "pointermove", (e) => {
+  if (!dragStart || gfx.lost) return;
+  touchVec = { x: (e.clientX - dragStart.x) / 40, y: (e.clientY - dragStart.y) / 40 };
+});
+on(window, "pointerup", () => { dragStart = null; touchVec = { x: 0, y: 0 }; });
+createRoundButton({ id: "attack-btn", label: "⚔ 공격", size: 72, right: 16, bottom: 56, background: "rgba(180, 60, 60, 0.85)", onPress: () => { if (!gfx.lost && !gfx.stopped) attackPressed = true; } });
+const muteBtn = createRoundButton({ id: "mute-btn", label: "🔊", size: 44, fontSize: 20, right: 16, bottom: 140, background: "rgba(16, 26, 18, 0.85)" });
+bindMute(audio, muteBtn);
+
+function readInput() {
+  // Same mapping as the baseline: W/ArrowUp = dy -1 (up-screen), S/ArrowDown = dy +1.
+  let dx = (keys["d"] || keys["arrowright"] ? 1 : 0) - (keys["a"] || keys["arrowleft"] ? 1 : 0);
+  let dy = (keys["s"] || keys["arrowdown"] ? 1 : 0) - (keys["w"] || keys["arrowup"] ? 1 : 0);
+  dx += touchVec.x;
+  dy += touchVec.y;
+  const len = Math.hypot(dx, dy);
+  if (len > 1) { dx /= len; dy /= len; }
+  const input = { dx, dy };
+  if (interactPressed) input.interact = true;
+  if (attackPressed) input.attack = true;
+  interactPressed = false;
+  attackPressed = false;
+  return input;
+}
+
+// --- save (format v4, same payload as the baseline) ---
+function saveGame(noteText) {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ ...savePayload(state), savedAt: Date.now() }));
+    setSaveText(panel.slots["save-state"], noteText || "저장됨", "저장됨");
+  } catch { /* storage unavailable: game still runs */ }
+}
+const saveTimer = setInterval(() => saveGame("자동 저장됨"), 5000);
+on(window, "beforeunload", () => saveGame("저장됨"));
+
+// --- HUD refresh (same as the baseline) ---
+const questsEl = panel.slots["quests"];
+const npcEl = panel.slots["npc-state"];
+const posEl = panel.slots["pos"];
+const hpEl = panel.slots["hp"];
+const hpFill = document.getElementById("hpfill");
+const zoneEl = panel.slots["zone"];
+function refreshHud() {
+  renderQuests(questsEl, state.quests, (q) => q.progress ? ` (${q.progress})` : "");
+  npcEl.textContent = state.npcs.map((n) => `${n.name}: ${STATE_LABEL[n.state] || n.state}`).join(" · ");
+  setPosText(posEl, state.player.x, state.player.y);
+  hpEl.textContent = `체력: ${state.player.hp}`;
+  hpFill.style.width = `${Math.max(0, state.player.hp)}%`;
+  zoneEl.textContent = `구역: ${state.player.y <= -2 && state.player.x <= 6 ? "농장" : state.player.x >= 16 ? "숲 깊은 곳" : state.player.x >= 10 ? "숲 입구" : "마을"}`;
+  let nearTalk = false;
+  for (const q of state.quests.filter((x) => x.type === "quest.talk" && !x.done)) {
+    const npcId = (world.quests.find((wq) => wq.id === q.id)?.nodes || []).find((n) => n.id === "talk")?.params?.npcId;
+    const npc = state.npcs.find((n) => n.id === npcId);
+    if (npc && Math.hypot(state.player.x - npc.x, state.player.y - npc.y) < 1.5) { nearTalk = true; break; }
+  }
+  prompt.setVisible(nearTalk);
+}
+
+// --- device loss policy ---
+// Loss (webglcontextlost, or the contract reporting E_DEVICE_LOST): the simulation pauses (no tick
+// advances), held input is cleared and input events are dropped (not queued, not replayed), nothing
+// is submitted, an overlay says so. The single RAF loop keeps running and only counts lost frames.
+// Restore (webglcontextrestored): one explicit host.requestRecovery with the observed lost
+// generation. Success: overlay hidden, accumulator reset (no catch-up burst), the sim resumes from
+// the exact state it paused at; the first presented frame is recorded. A fresh key press is needed
+// to move again. Failure (recovery refused, or no restore within RECOVERY_TIMEOUT_FRAMES): safe
+// stop — RAF cancelled, every game listener removed, autosave stopped, the game is saved, the
+// backend is shut down and an explicit message with a reload button is shown.
+function onLoss(source) {
+  if (gfx.lost || gfx.stopped) return;
+  gfx.lost = true;
+  gfx.losses++;
+  gfx.lostFrames = 0;
+  clearInput();
+  const st = host.status(); // makes the backend observe the loss (inspect polls isLost)
+  gfx.lostGeneration = st.lostGeneration;
+  note("loss", { source, backendState: st.state, lostGeneration: st.lostGeneration, hash: sim.hash() });
+  showOverlay("그래픽 장치 연결이 끊겼습니다. 복구를 기다리는 중… (게임은 일시정지됨)");
+}
+function attemptRecovery(source) {
+  if (!gfx.lost || gfx.stopped) return;
+  const st = host.status();
+  const r = host.requestRecovery({ confirm: RECOVERY_CONFIRMATION, lostGeneration: st.lostGeneration });
+  note("recovery-attempt", { source, ok: r.ok, code: r.ok ? null : r.error.code, reason: r.ok ? null : r.error.reason });
+  if (!r.ok) { failSafe("RECOVERY_FAILED:" + r.error.code + ":" + r.error.reason); return; }
+  const rs = host.resize(innerWidth, innerHeight, dpr());
+  if (!rs.ok) note("resize-after-recovery", { code: rs.error.code });
+  gfx.lost = false;
+  gfx.recoveries++;
+  gfx.awaitingFirstFrame = true;
+  clearInput();
+  acc = 0;
+  last = performance.now();
+  hideOverlay();
+  note("recovered", { generation: r.value.generation, hash: sim.hash() });
+}
+function failSafe(reason) {
+  if (gfx.stopped) return;
+  gfx.stopped = true;
+  if (rafId) cancelAnimationFrame(rafId);
+  rafId = 0;
+  life.abort();
+  clearInterval(saveTimer);
+  try { audio.stopBgm(); } catch { /* audio is optional */ }
+  saveGame("안전 종료, 저장됨");
+  let sd = host.shutdown();
+  if (!sd.ok) sd = host.shutdown({ abandonUnreleased: ABANDON_CONFIRMATION });
+  gfx.fatal = { reason, shutdown: sd.ok ? sd.value : sd.error, tick: state.tick, hash: sim.hash() };
+  note("safe-stop", { reason, shutdownOk: sd.ok });
+  showOverlay("그래픽을 복구하지 못해 게임을 안전하게 멈췄습니다. 진행 상황은 저장됐습니다. (" + reason + ")", true);
+}
+on(canvas, "webglcontextlost", (e) => { e.preventDefault(); onLoss("event"); });
+on(canvas, "webglcontextrestored", () => attemptRecovery("event"));
+
+// --- main loop: fixed-step accumulator, same timing as the baseline; render through the host ---
+let last = performance.now();
+let acc = 0;
+let rafId = 0;
+function frame(now) {
+  rafId = 0;
+  if (gfx.stopped) return;
+  rafId = requestAnimationFrame(frame);
+  const dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+  if (gfx.lost) {
+    gfx.lostFrames++;
+    bark.tick(dt);
+    if (gfx.lostFrames > RECOVERY_TIMEOUT_FRAMES) failSafe("RECOVERY_TIMEOUT");
+    return;
+  }
+  acc += dt;
+  const input = readInput();
+  let stepped = false;
+  while (acc >= STEP) {
+    const r = stepTick(sim, state, input, memory);
+    state = r.state;
+    stepped = true;
+    acc -= STEP;
+    if (qa.tickInputs.length < LOG_MAX) qa.tickInputs.push({ tick: state.tick, input });
+    for (const fx of r.effects) {
+      if (fx.type === "bark") { bark.show(fx.value); if (qa.barkLog.length < LOG_MAX) qa.barkLog.push({ tick: state.tick, text: fx.value }); }
+      else if (fx.type === "sound") audio.play(fx.value);
+      else if (fx.type === "save") saveGame(fx.value);
+    }
+  }
+  if (stepped) refreshHud();
+  bark.tick(dt);
+  const built = createRenderFrame(buildSupuliFrameInput(state, world));
+  if (!built.ok) { qa.presentErrors.push({ tick: state.tick, code: built.error.code, reason: built.error.reason }); return; }
+  const res = host.present(built.value);
+  qa.lastPresent = res.ok ? { ok: true, tick: res.value.tick, frameChecksum: res.value.frameChecksum, generation: res.value.generation, stats: res.value.stats } : { ok: false, code: res.error.code, reason: res.error.reason };
+  if (!res.ok) {
+    if (qa.presentErrors.length < 256) qa.presentErrors.push({ tick: state.tick, code: res.error.code, reason: res.error.reason });
+    if (res.error.code === "E_DEVICE_LOST") onLoss("present");
+    return;
+  }
+  if (gfx.awaitingFirstFrame) {
+    gfx.awaitingFirstFrame = false;
+    gfx.firstFrameAfterRecovery = { tick: res.value.tick, generation: res.value.generation, frameChecksum: res.value.frameChecksum };
+    note("first-frame-after-recovery", gfx.firstFrameAfterRecovery);
+  }
+}
+on(window, "resize", () => { if (!gfx.lost) host.resize(innerWidth, innerHeight, dpr()); });
+refreshHud();
+rafId = requestAnimationFrame(frame);
+
+// QA hook (read-only views; rngTail consumes the rng and is for the end of a test run only).
+Object.defineProperties(qa, {
+  state: { get: () => state, enumerable: true },
+  hash: { get: () => sim.hash(), enumerable: true },
+  backend: { get: () => sim.backend, enumerable: true },
+});
+Object.assign(qa, {
+  ready: true,
+  world, simulate, saveKey: SAVE_KEY, driverKind: DRIVER_KIND, recoveryTimeoutFrames: RECOVERY_TIMEOUT_FRAMES,
+  gfx,
+  hostStatus: () => JSON.parse(JSON.stringify(host.status())),
+  capabilities: () => { const c = backendRef.capabilities(); return JSON.parse(JSON.stringify(c.ok ? c.value : c.error)); },
+  driverDebug: () => ({ counters: debug.counters(), surface: debug.surface(), lastStats: debug.lastStats(), camera: debug.camera(), deviceObjects: debug.deviceObjectIds().length }),
+  cameraCheck: () => ({
+    camera: debug.camera(),
+    player: { x: state.player.x, y: state.player.y },
+    ndcPlayerFeet: debug.project([state.player.x, 0, state.player.y]),
+    ndcPlayerHead: debug.project([state.player.x, 1.55, state.player.y]),
+  }),
+  rafOutstanding: () => (rafId ? 1 : 0),
+  rngTail: (k) => Array.from({ length: k }, () => sim.rngNext()),
+  audio: { get muted() { return audio.muted; }, get played() { return audio.played; } },
+});
+</script>
+</body>
+</html>

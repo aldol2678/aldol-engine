@@ -1,0 +1,12 @@
+{
+  "name": "aldol-engine-next-m0.2a-s",
+  "version": "0.0.1-lab",
+  "private": true,
+  "description": "ALDOL ENGINE NEXT M0.2A-S — Supuli on the Gate A renderer contract with a WebGL2 driver, software (SwiftShader) stage. Research candidate, NON-CANONICAL, not a product package.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test tests/node/m02as.test.mjs",
+    "suite": "node tests/m02as-suite.mjs"
+  }
+}
