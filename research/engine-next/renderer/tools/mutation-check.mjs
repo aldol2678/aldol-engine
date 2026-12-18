@@ -2,7 +2,7 @@
 // Each mutant deliberately breaks ONE contract rule in a throw-away copy of src/. The self-test
 // suite must then FAIL ("killed"). A mutant that survives is a gap in the tests and is reported.
 // Usage: node tools/mutation-check.mjs <empty-work-dir> [FROM TO]   e.g. ... M01 M30
-//   (ids compare as strings: M100..M108 lie inside the default M00..M99 range; M10 M109 selects M10..M109)
+//   (ids compare as strings: M100..M110 lie inside the default M00..M99 range; M10 M109 selects M10..M109)
 //   Never modifies the package itself. FROM/TO select an inclusive id range so that the check can be
 //   run in several short steps (the full list takes a few minutes).
 import { cpSync, readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
@@ -133,6 +133,9 @@ const MUTANTS = [
   ['M106', 'resources.mjs', 'answer differently the second time.\n    const id = this.#deviceId(slot, entry.serial);', 'answer differently the second time.\n    const id = this.#deviceId(handle.slot, handle.serial);', 'E02: free() re-reads an untrusted handle for the device id'],
   ['M107', 'resources.mjs', '      if (token.state === \'open\') token.state = \'void\';', '', 'E03: an unobservable attempt can still be settled'],
   ['M108', 'resources.mjs', '    if (!this.#orphans.includes(record)) { this.#lateSettlements++;', '    if (false) { this.#lateSettlements++;', 'E03/E05: a late settlement is applied to a record no longer quarantined'],
+  // M0.1F-G01: releaseAll options
+  ['M109', 'resources.mjs', '    return this.#run(() => this.#releaseAll(this.#releaseOptions(options)));', '    const gone = this.#releaseOptions(options);\n    return this.#run(() => this.#releaseAll(gone));', 'G01: releaseAll options read before the operation lock'],
+  ['M110', 'resources.mjs', "    if (!('value' in d)) throw err(ErrorCode.BAD_CONFIG, 'RELEASE_OPTIONS_ACCESSOR'", "    if (!('value' in d)) return options.deviceGone === true;\n    if (false) throw err(ErrorCode.BAD_CONFIG, 'RELEASE_OPTIONS_ACCESSOR'", 'G01: a deviceGone accessor is run'],
 ];
 
 const testFiles = readdirSync(join(work, 'tests', 'self')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => join('tests', 'self', f));

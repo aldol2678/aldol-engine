@@ -281,6 +281,75 @@ test('F-02c E02 Proxy handle and Proxy receipt traps cannot re-enter; a Proxy ha
   assert.equal(t.stats().heldBytes, 6);
 });
 
+// M0.1F-G01 (found by independent review): releaseAll() read its options before taking the lock.
+test('F-02d G01 releaseAll options are read inside the lock, through an own data descriptor only; no getter runs; hostile options change nothing', () => {
+  const setup = () => {
+    const dev = device();
+    const t = table(dev);
+    const h = t.alloc('buf', 10);
+    dev.frees('refuse');
+    assert.equal(codeOf(() => t.free(t.alloc('buf', 5))), 'E_RELEASE_FAILED:DEVICE_FREE_FAILED'); // one orphan in quarantine
+    return { dev, t, h };
+  };
+  // 1. an accessor deviceGone that tries to re-enter: never run, call refused, nothing changes
+  {
+    const { dev, t, h } = setup();
+    let getterRuns = 0;
+    const reentry = [];
+    const opts = Object.defineProperty({}, 'deviceGone', { enumerable: true, get() {
+      getterRuns++;
+      for (const f of [() => t.free(h), () => t.retryOrphans(), () => t.alloc('buf', 1)]) { try { f(); reentry.push('accepted'); } catch (e) { reentry.push(e.code); } }
+      return true;
+    } });
+    const before = JSON.stringify(t.stats());
+    assert.equal(codeOf(() => t.releaseAll(opts)), 'E_BAD_CONFIG:RELEASE_OPTIONS_ACCESSOR');
+    assert.equal(getterRuns, 0, 'the getter never ran');
+    assert.deepEqual(reentry, []);
+    assert.equal(JSON.stringify(t.stats()), before, 'nothing changed');
+    assert.equal(t.check(h).bytes, 10);
+    audit(t, dev, 'accessor');
+  }
+  // 2. a Proxy whose traps try to re-enter: the traps run inside the lock, every re-entry is refused
+  for (const answer of [true, false]) {
+    const { dev, t, h } = setup();
+    const reentry = [];
+    const tryAll = () => { for (const f of [() => t.free(h), () => t.retryOrphans(), () => t.releaseAll(), () => t.bumpGeneration()]) { try { f(); reentry.push('accepted'); } catch (e) { reentry.push(e.code); } } };
+    const opts = new Proxy({ deviceGone: answer }, {
+      getOwnPropertyDescriptor(target, key) { tryAll(); return Reflect.getOwnPropertyDescriptor(target, key); },
+      get(target, key) { tryAll(); return Reflect.get(target, key); },
+      has(target, key) { tryAll(); return Reflect.has(target, key); },
+    });
+    if (answer) dev.live.clear(); // a confirmed loss
+    assert.equal(t.releaseAll(opts), 1);
+    assert.ok(reentry.length > 0 && reentry.every((c) => c === 'E_REENTRANT'), `${answer}: ${JSON.stringify(reentry)}`);
+    assert.equal(t.stats().liveCount, 0);
+    assert.equal(t.stats().orphanCount, answer ? 0 : 1, `${answer}: quarantine dropped only on a confirmed loss`);
+    audit(t, dev, `proxy ${answer}`);
+  }
+  // 3. values other than a boolean are refused before anything is released; inherited values are not read
+  for (const bad of [{ deviceGone: 1 }, { deviceGone: 'yes' }, { deviceGone: null }, null, 7, 'x']) {
+    const { dev, t, h } = setup();
+    const before = JSON.stringify(t.stats());
+    assert.ok(codeOf(() => t.releaseAll(bad)).startsWith('E_BAD_CONFIG:RELEASE_OPTIONS'), JSON.stringify(bad));
+    assert.equal(JSON.stringify(t.stats()), before);
+    assert.equal(t.check(h).bytes, 10);
+    audit(t, dev, `bad ${JSON.stringify(bad)}`);
+  }
+  {
+    const { dev, t } = setup();
+    assert.equal(t.releaseAll(Object.create({ deviceGone: true })), 1, 'inherited deviceGone is not read: released through the hooks');
+    assert.equal(t.stats().orphanCount, 1, 'quarantine kept');
+    audit(t, dev, 'inherited');
+  }
+  // 4. the ordinary forms keep working
+  for (const ok of [undefined, {}, { deviceGone: undefined }, { deviceGone: false }]) {
+    const { dev, t } = setup();
+    assert.equal(t.releaseAll(ok), 1);
+    assert.equal(t.stats().orphanCount, 1);
+    audit(t, dev, `ok ${JSON.stringify(ok)}`);
+  }
+});
+
 test('F-03a E03 settlement is one-shot: onFulfilled twice and onRejected inside then() -> one applied, two duplicates', () => {
   const dev = device();
   const t = table(dev);

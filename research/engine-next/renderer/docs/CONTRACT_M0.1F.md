@@ -19,6 +19,15 @@ M0.1F only changes what happens around asynchronous answers and re-entry.
   `E_REENTRANT` (`DEVICE_HOOK_REENTRY`) and changes nothing; `stats().reentryRefusals` counts it.
 * Reads (`stats`, `ledger`, `check`, `anomalies`) stay allowed from inside untrusted code. Observers see
   the final state of the operation (the handle already retired, the reservation already quarantined).
+* M0.1F-G01: `releaseAll(options)` reads its options inside the lock (no parameter destructuring of
+  untrusted input). `deviceGone` is read through an own data descriptor only: an accessor is refused
+  without running (`E_BAD_CONFIG` `RELEASE_OPTIONS_ACCESSOR`), a non-object or non-boolean value is
+  refused (`RELEASE_OPTIONS`), a throwing Proxy trap is refused (`RELEASE_OPTIONS_HOSTILE`), an inherited
+  value is not read. Only exactly `true` means a confirmed loss. A refusal changes nothing. Proxy traps
+  still run, but inside the lock, so their re-entry is refused. Audit of the other public mutations:
+  `alloc`/`commit`/`free`/`replace`/`settle`/`retryOrphans`/`bumpGeneration` pass their arguments
+  unread into the lock (defaults are module constants or literals); `check()` is read-only and not
+  locked; the constructor runs before the table exists.
 * `free()` derives the device id from the slot read once through a data descriptor and the serial
   stored in the ledger; it never re-reads the handle (a Proxy handle could answer differently).
 * Counter self-check at the end of every operation: a negative live/orphan/pending/transient count or
@@ -76,8 +85,12 @@ abandon. No false zero: until then it is reported in `heldBytes`, `unknownBytes`
 * **CR-F03** (backend consequence, no prior test changed). A backend whose table holds an in-flight
   allocation or release refuses (re)start / recovery (`UNRELEASED_DEVICE_RESOURCES`) until the attempt
   settles and is resolved, or the device confirms its loss, or the host abandons the backend.
+* **CR-F04** (M0.1F-G01, behaviour, no prior test changed). `releaseAll` options are stricter: own data
+  property only, boolean or undefined only; inherited, accessor and malformed values that M0.1D read
+  through destructuring are now ignored (inherited) or refused (the rest). The backend always passes a
+  boolean.
 * `tools/mutation-check.mjs`: M95 and M96 patterns rewritten for the new code (same mutated rule);
-  M100–M108 added for M0.1F rules.
+  M100–M108 added for M0.1F rules; M109–M110 for G01.
 
 ## 6. Proposal (not implemented): permanent quarantine, recovery/abandon, retry bounds
 

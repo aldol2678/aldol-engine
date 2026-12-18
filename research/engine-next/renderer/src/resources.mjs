@@ -35,7 +35,7 @@
 // M0.1F async transaction boundary (E01, E02/E08, E03; see docs/CONTRACT_M0.1F.md):
 //   * One operation lock. Every public mutation (alloc, commit, free, replace, settle, releaseAll,
 //     retryOrphans, bumpGeneration) holds it from its first read of untrusted input to its last state
-//     change. Anything that runs untrusted code while it is held (a device hook, a Proxy trap or an
+//     change (M0.1F-G01: releaseAll options included; no parameter destructuring of untrusted input). Anything that runs untrusted code while it is held (a device hook, a Proxy trap or an
 //     accessor on a handle or an answer, a `then` method) cannot re-enter: E_REENTRANT.
 //   * Untrusted `then` methods are never called in the middle of a state change. They are queued and
 //     called at the end of the operation, after every counter is final, still under the lock.
@@ -620,8 +620,29 @@ export class ResourceTable {
    * Otherwise every release is attempted, a failure does not stop the others, and each unconfirmed
    * one is quarantined. Returns how many resources left the live set.
    */
-  releaseAll({ deviceGone = false } = {}) {
-    return this.#run(() => this.#releaseAll(deviceGone));
+  releaseAll(options = undefined) {
+    // M0.1F-G01: the options are read inside the operation lock (a parameter destructuring would run
+    // getters and Proxy traps before it is taken).
+    return this.#run(() => this.#releaseAll(this.#releaseOptions(options)));
+  }
+
+  // Reads { deviceGone } through an own data descriptor only: no getter runs, inherited values are
+  // not read. Only exactly true means a confirmed device loss. Anything malformed is refused before
+  // anything is released. A Proxy trap still runs, but inside the lock.
+  #releaseOptions(options) {
+    if (options === undefined) return false;
+    if (options === null || typeof options !== 'object') throw err(ErrorCode.BAD_CONFIG, 'RELEASE_OPTIONS', 'releaseAll options must be an object');
+    let d;
+    try {
+      d = Object.getOwnPropertyDescriptor(options, 'deviceGone');
+    } catch {
+      throw err(ErrorCode.BAD_CONFIG, 'RELEASE_OPTIONS_HOSTILE', 'releaseAll options could not be read');
+    }
+    if (d === undefined) return false;
+    if (!('value' in d)) throw err(ErrorCode.BAD_CONFIG, 'RELEASE_OPTIONS_ACCESSOR', 'deviceGone must be a data property; accessors are not run');
+    if (d.value === undefined) return false;
+    if (typeof d.value !== 'boolean') throw err(ErrorCode.BAD_CONFIG, 'RELEASE_OPTIONS', 'deviceGone must be a boolean');
+    return d.value;
   }
 
   #releaseAll(deviceGone) {
