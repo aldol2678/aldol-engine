@@ -1,5 +1,9 @@
 # M0.2A-S — Supuli on the Gate A renderer contract, software WebGL2 (SwiftShader)
 
+> Branch `research/render-cost` changes `src/webgl2-driver.mjs` here and `../renderer/src/frame.mjs`
+> (see `../render-cost/README.md`). The M0.2A-S candidate under review stays
+> `7c88929c3be185396b40745c21ddc6c9af74ec3b`; the text below describes that candidate.
+
 WORKING / NON-CANONICAL. Research candidate on `research/m0.2a-s`, branched from
 `research/next-renderer` @ `545e7e015e2042404efa001a67f0ecf7fc495e74` (M0.1F-G01). Self-tested by
 the implementer only: not independent verification, not adoption, no main merge, no PR, no deploy.
@@ -16,6 +20,7 @@ Everything lives under `research/engine-next/m0.2a-s/`. Nothing outside it is ch
 | file | role |
 |---|---|
 | `src/webgl2-driver.mjs` | driver SPI for `RendererBackend`: raw WebGL2 (no three.js), instanced primitives, real GL objects behind the ledger's device hooks, `isLost()` = `gl.isContextLost()` |
+| `src/mesh-arena.mjs` | (added on `research/render-cost`) shared vertex storage used by the driver, no GL |
 | `src/supuli-scene.mjs` | pure: kind table (look of the baseline) and sim state → RenderFrame v1 input |
 | `src/supuli-loop.mjs` | pure copy of the baseline's per-tick loop body (bark rng consumption order, effects), save v4 payload |
 | `src/shapes.mjs`, `src/mat4.mjs` | unit meshes, camera matrices |

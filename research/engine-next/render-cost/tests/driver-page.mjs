@@ -1,0 +1,173 @@
+// driver.e2e.mjs가 브라우저 안에서 돌리는 부분. 고친 드라이버를 고치기 전 것과, 그리고 자기 자신을 막 새로 만든 것과 픽셀까지 견준다.
+import * as after from '../../renderer/src/index.mjs';
+import { createWebGL2Driver as createAfter, MAX_PARTS } from '../../m0.2a-s/src/webgl2-driver.mjs';
+import { buildSupuliKinds, buildSupuliFrameInput } from '../../m0.2a-s/src/supuli-scene.mjs';
+import { stepTick, createLoopMemory } from '../../m0.2a-s/src/supuli-loop.mjs';
+import * as beforeFrame from '../lab/before/renderer/src/frame.mjs';
+import { RendererBackend as BeforeBackend } from '../lab/before/renderer/src/backend.mjs';
+import { RenderHost as BeforeHost } from '../lab/before/renderer/src/host.mjs';
+import { createWebGL2Driver as createStock } from '../lab/before/m0.2a-s/src/webgl2-driver.mjs';
+import { createWebGL2Driver as createLab } from '../lab/before/lab-driver.mjs';
+import { worldToSim } from '../../../../src/core/worldforge.js';
+import { createInitialState, step } from '../../../../src/core/sim.js';
+import { Rng } from '../../../../src/core/rng.js';
+
+const AFTER = { createRenderFrame: after.createRenderFrame, RendererBackend: after.RendererBackend, RenderHost: after.RenderHost };
+const BEFORE = { createRenderFrame: beforeFrame.createRenderFrame, RendererBackend: BeforeBackend, RenderHost: BeforeHost };
+const must = (r) => { if (!r.ok) throw new Error(`${r.error.code} ${r.error.reason} ${r.error.message}`); return r.value; };
+
+function open(engine, create, opt, w = 320, h = 200, budget = { maxResources: 2048 }) {
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2', { antialias: true });
+  const made = create({ canvas, gl, ...opt });
+  let backend;
+  const host = new engine.RenderHost({ webgl2: () => (backend = new engine.RendererBackend(made.driver)) });
+  must(host.select('webgl2', { width: w, height: h, dpr: 1, budget }));
+  return {
+    gl, host, canvas, ...made,
+    inspect: () => must(backend.inspect()),
+    try: (input) => host.present(must(engine.createRenderFrame(input))),
+    pixels() { const a = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4); gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; },
+    draw(input) { this.last = must(this.try(input)); this.stats = this.last.stats; const a = this.pixels(), e = gl.getError(); if (e) throw new Error(`GL 오류 ${e}`); return a; },
+    close() { must(host.shutdown()); gl.getExtension('WEBGL_lose_context').loseContext(); },
+  };
+}
+const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3]) n++; return n; };
+const colours = (a) => new Set(new Uint32Array(a.buffer)).size;
+
+/** 수풀리(M0.2A-S 장면): 고치기 전 드라이버와 비트까지 같은가 */
+export async function supuli() {
+  const world = worldToSim(await (await fetch('/games/supuli/world.json')).json());
+  const opt = { kinds: buildSupuliKinds(world), scene: { background: 0x9fc5e8, fog: [30, 70] } };
+  const a = open(BEFORE, createStock, opt, 640, 400), b = open(AFTER, createAfter, opt, 640, 400), c = open(AFTER, createAfter, { ...opt, faults: { noMultiDraw: true } }, 640, 400);
+  let state = createInitialState('supuli-m1', world);
+  const rng = new Rng('supuli-m1::bark');
+  const sim = { step: (i) => (state = step(state, i, rng, world)), pick: (l) => l[Math.floor(rng.next() * l.length)] };
+  const memory = createLoopMemory(state), out = { frames: 0, differ: 0, sums: 0, calls: [], colours: 0 };
+  for (let t = 0; t < 900; t++) {
+    state = stepTick(sim, state, { dx: t < 300 ? 1 : t < 600 ? -1 : 0, dy: t % 200 < 100 ? 0.5 : -0.5, attack: t % 20 === 0, interact: t % 50 === 0 }, memory).state;
+    if (t % 45 !== 0) { if (t % 9 === 0) { const i = buildSupuliFrameInput(state, world); must(b.try(i)); must(c.try(i)); } continue; }
+    const i = buildSupuliFrameInput(state, world), pa = a.draw(i), pb = b.draw(i), pc = c.draw(i);
+    out.frames++; out.differ += differ(pa, pb) + differ(pa, pc); out.colours = Math.max(out.colours, colours(pa));
+    if (a.last.frameChecksum !== b.last.frameChecksum) out.sums++;
+    out.calls = [a.stats.drawCalls, b.stats.drawCalls, c.stats.drawCalls];
+  }
+  for (const x of [a, b, c]) x.close();
+  return out;
+}
+
+const mulberry = (a) => () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+function blob(r, triangles) {
+  const out = new Float32Array(triangles * 18);
+  for (let t = 0; t < triangles; t++) {
+    const n = [r() - 0.5, r() - 0.5, r() - 0.5], l = Math.hypot(...n), c = [r() - 0.5, r() - 0.5, r() - 0.5];
+    for (let v = 0; v < 3; v++) for (let k = 0; k < 3; k++) { out[t * 18 + v * 6 + k] = c[k] + (r() - 0.5) * 1.2; out[t * 18 + v * 6 + 3 + k] = n[k] / l; }
+  }
+  return out;
+}
+const quat = (r) => { const q = [r() - 0.5, r() - 0.5, r() - 0.5, r() - 0.5], l = Math.hypot(...q); return q.map((x) => x / l); };
+
+/** 메시와 종류가 실행 중에 들고 나는 무작위 장면. 고친 드라이버(두 길)를 고치기 전 실험용 드라이버, 막 만든 드라이버와 견준다 */
+export async function random(seed, steps) {
+  const r = mulberry(seed), int = (n) => Math.floor(r() * n), pick = (l) => l[int(l.length)];
+  const scene = { background: 0x88c7f0, fogColor: 0xb6dcf5, fog: [8, 60], near: 0.1, far: 400 };
+  const pose = { poseKind: 'pose.q', eyeKind: 'camera.eye' };
+  const box = { shape: 'box', size: [1, 0.6, 0.8], color: 0xcba66e };
+  const a = open(BEFORE, createLab, { scene, kinds: { box: [box] } });
+  const b = open(AFTER, createAfter, { scene, kinds: { box: [box] }, ...pose });
+  const c = open(AFTER, createAfter, { scene, kinds: { box: [box] }, ...pose, faults: { noMultiDraw: true } });
+  const meshes = new Map(), kinds = new Map([['box', [box]]]); // 살아 있는 것(막 만든 드라이버에 다시 넣을 때 쓴다)
+  let size = [320, 200]; // RenderHost의 복구는 처음 크기로 돌아간다(고치기 전부터 그렇다). 그래서 복구 뒤에 다시 맞춘다
+  let list = [], nextMesh = 0, nextKind = 0, id = 1, kept = null;
+  const out = { steps, before: 0, ties: 0, pixels: 0, plain: 0, fresh: 0, reused: 0, loss: 0, colours: 0, maxCalls: { before: 0, multi: 0, plain: 0 }, maxRanges: 0, maxLive: 0 };
+  const entity = (kind) => ({ id: (id += 1 + int(2)), kind, x: (r() - 0.5) * 9, y: (r() - 0.5) * 5, z: (r() - 0.5) * 6, yaw: r() * 6, scale: r() < 0.8 ? 1 : 0.5 + r(), q: r() < 0.7 ? quat(r) : null });
+  const input = (thaw, tick) => {
+    const entities = [];
+    for (const e of list) {
+      const { q, ...rest } = e; entities.push({ ...rest, id: e.id * 2 });
+      if (q) entities.push({ id: e.id * 2 + 1, kind: 'pose.q', x: q[0], y: q[1], z: q[2], yaw: q[3], scale: 1 });
+    }
+    entities.push({ id: 900000, kind: 'camera', x: 0, y: 0, z: 0, yaw: 0, scale: 1 }, { id: 900001, kind: 'camera.eye', x: 0, y: 2, z: 10, yaw: 60, scale: 1 });
+    if (thaw && kept) { const old = new Map(kept.map((e) => [e.id, e])); return { version: 1, tick, worldId: 'w', events: [], entities: entities.map((e) => { const o = old.get(e.id); if (o && Object.keys(e).every((k) => Object.is(e[k], o[k]))) { out.reused++; return o; } return e; }) }; }
+    return { version: 1, tick, worldId: 'w', events: [], entities };
+  };
+  for (let s = 0; s < steps; s++) {
+    for (let k = int(4); k > 0; k--) { // 새 메시와 그것을 쓰는 종류
+      const names = [];
+      for (let m = 1 + int(2); m > 0; m--) { const name = `m${nextMesh++}`, d = blob(r, 1 + int(r() < 0.1 ? 700 : 12)); meshes.set(name, d); names.push(name); for (const x of [a, b, c]) x.assets.defineMesh(name, d); }
+      const kind = `k${nextKind++}`, parts = names.map((shape) => ({ shape, size: [1, 1 + r(), 1], offset: r() < 0.5 ? undefined : [r(), 0, r()], yaw: r() < 0.5 ? 0 : r() * 6, color: int(0x1000000), emissive: r() < 0.3 ? int(0x404040) : 0 }));
+      kinds.set(kind, parts); for (const x of [a, b, c]) x.assets.defineKind(kind, parts);
+      for (let n = r() < 0.7 ? 1 : int(4); n > 0; n--) list.push(entity(kind)); // 한 번, 여러 번, 또는 안 쓰임
+    }
+    if (r() < 0.4) list.push(entity('box'));
+    if (r() < 0.2) list.push(entity('nobody'));
+    list = list.filter(() => r() > (s % 25 === 24 ? 0.7 : 0.06));
+    for (const e of list) { if (r() < 0.4) { e.x += (r() - 0.5) * 0.4; if (e.q) e.q = quat(r); else e.yaw += 0.1; } if (r() < 0.03) e.scale = 0.5 + r(); if (r() < 0.03) e.q = e.q ? null : quat(r); if (r() < 0.02) e.kind = 'box'; }
+    if (r() < 0.6) { const used = new Set(list.map((e) => e.kind)); for (const kind of [...kinds.keys()]) if (kind !== 'box' && !used.has(kind) && r() < 0.7) { const names = kinds.get(kind).map((p) => p.shape); kinds.delete(kind); for (const x of [a, b, c]) x.assets.dropKind(kind); for (const n of names) { meshes.delete(n); for (const x of [a, b, c]) x.assets.retireMesh(n); } } }
+    if (r() < 0.1) { const kind = pick([...kinds.keys()]), parts = kinds.get(kind).map((p) => ({ ...p, color: int(0x1000000) })); kinds.set(kind, parts); for (const x of [a, b, c]) x.assets.defineKind(kind, parts); }
+    if (r() < 0.05) { size = [200 + (s % 7) * 20, 160 + (s % 5) * 10]; for (const x of [a, b, c]) must(x.host.resize(...size, 1)); }
+    if (s % 40 === 39) { // 잃었다가 되살린다
+      for (const x of [b, c]) {
+        const ext = x.gl.getExtension('WEBGL_lose_context');
+        const lost = new Promise((f) => x.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); f(); }, { once: true })); ext.loseContext(); await lost;
+        if (x.try(input(false, s)).ok) throw new Error('잃은 동안 그렸다고 한다');
+        const back = new Promise((f) => x.canvas.addEventListener('webglcontextrestored', f, { once: true })); await new Promise((f) => setTimeout(f, 20)); ext.restoreContext(); await back;
+        must(x.host.requestRecovery({ confirm: after.RECOVERY_CONFIRMATION, lostGeneration: x.host.status().lostGeneration }));
+        must(x.host.resize(...size, 1));
+      }
+      out.loss++;
+    }
+    if (r() < 0.3) { must(b.try(input(true, s))); continue; } // b만 한 번 더 그려 두 드라이버의 이력이 갈라지게 한다
+    const pa = a.draw(input(false, s)), pb = b.draw(input(r() < 0.6, s)), pc = c.draw(input(false, s));
+    if (r() < 0.5) kept = must(AFTER.createRenderFrame(input(false, s))).entities;
+    const d0 = differ(pa, pb);
+    if (d0 > 0) { // 두 면의 깊이가 똑같은 화소는 먼저 그린 쪽이 이긴다. 정말 그런 화소인지: 고치기 전 드라이버도 비기는 쪽을 바꾸면(LEQUAL) 그 화소가 고친 쪽 색이 된다
+      a.gl.depthFunc(a.gl.LEQUAL); const flip = a.draw(input(false, s)); a.gl.depthFunc(a.gl.LESS);
+      const real = differ(pa.map((v, i) => { const p = i - i % 4, tie = [0, 1, 2].some((k) => pa[p + k] !== flip[p + k]) && [0, 1, 2].every((k) => pb[p + k] === flip[p + k]); return tie ? pb[i] : v; }), pb);
+      out.before += real; out.ties += d0 - real;
+    }
+    out.pixels += pa.length / 4; out.plain += differ(pb, pc); out.colours = Math.max(out.colours, colours(pa));
+    out.maxCalls = { before: Math.max(out.maxCalls.before, a.stats.drawCalls), multi: Math.max(out.maxCalls.multi, b.stats.drawCalls), plain: Math.max(out.maxCalls.plain, c.stats.drawCalls) };
+    out.maxRanges = Math.max(out.maxRanges, b.debug.lastStats().ranges); out.maxLive = Math.max(out.maxLive, meshes.size);
+    if (a.last.frameChecksum !== b.last.frameChecksum) throw new Error('지문이 다르다');
+    if (s % 6 === 0) {
+      const d = open(AFTER, createAfter, { scene, kinds: {}, ...pose }, b.gl.drawingBufferWidth, b.gl.drawingBufferHeight);
+      for (const [n, m] of meshes) d.assets.defineMesh(n, m);
+      for (const [k, p] of kinds) d.assets.defineKind(k, p);
+      out.fresh += differ(d.draw(input(false, s)), pb); d.close();
+    }
+  }
+  const objects = b.inspect().resources.liveCount;
+  for (const x of [a, b, c]) x.close();
+  return { ...out, objects };
+}
+
+/** 실패한 뒤에도 이어서 바르게 그리는가, 잘못 쓰면 거절하는가, 닫으면 다 돌려주는가 */
+export async function faults() {
+  const out = {}, scene = { fog: [8, 60] }, box = { shape: 'box', size: [1, 1, 1], color: 0xff8800 };
+  const E = (id, kind, x = 0) => ({ id, kind, x, y: 0, z: 0, yaw: 0.3, scale: 1 }), F = (entities) => ({ version: 1, tick: 0, worldId: 'w', events: [], entities });
+  const few = () => F([E(1, 'box'), E(2, 'box', 2)]), many = (n) => F(Array.from({ length: n }, (_, i) => E(i + 1, 'box', i % 9)));
+  const b = open(AFTER, createAfter, { scene, kinds: { box: [box] } });
+  const good = b.draw(few());
+  const over = b.try(many(MAX_PARTS + 1));
+  out.over = over.ok ? 'ok' : `${over.error.code} ${over.error.reason}`;
+  out.full = b.try(many(MAX_PARTS)).ok;
+  out.afterOver = differ(b.draw(few()), good);
+  // 자원 예산이 모자라 정점 버퍼를 못 키운 프레임 뒤에, 메시를 버리면 다시 그린다
+  const live = b.inspect().resources.liveBytes, d = open(AFTER, createAfter, { scene, kinds: { box: [box] } }, 320, 200, { maxBytes: live + 60000 });
+  d.draw(few());
+  d.assets.defineMesh('big', blob(mulberry(3), 4000)); d.assets.defineKind('big', [{ ...box, shape: 'big' }]);
+  const no = d.try(F([E(1, 'box'), E(2, 'big')]));
+  out.budget = no.ok ? 'ok' : no.error.code;
+  const wide = open(AFTER, createAfter, { scene, kinds: { box: [box] } });
+  wide.assets.defineMesh('big', blob(mulberry(3), 4000)); wide.assets.defineKind('big', [{ ...box, shape: 'big' }]);
+  out.grown = wide.try(F([E(1, 'box'), E(2, 'big')])).ok; out.afterGrown = differ(wide.draw(few()), good);
+  const refuses = (f) => { try { f(); return false; } catch (e) { return e instanceof TypeError; } };
+  const A = wide.assets, tri = new Float32Array(18);
+  out.refused = [() => A.defineMesh('big', tri), () => A.defineMesh('box', tri), () => A.defineMesh('', tri), () => A.defineMesh('m', new Float32Array(17)), () => A.defineMesh('m', new Float32Array(0)), () => A.defineMesh('m', [...tri]),
+    () => A.defineMesh('m', new Float32Array(18).fill(NaN)), () => A.retireMesh('big'), () => A.retireMesh('box'), () => A.retireMesh('none'), () => A.defineKind('k', [{ ...box, shape: 'none' }])].map(refuses);
+  out.afterRefused = differ(wide.draw(few()), good);
+  out.closed = [b, d, wide].map((x) => { const r = must(x.host.shutdown()); return [r.unreleased ?? r.orphanCount ?? 0, x.debug.counters().deviceObjects, x.debug.counters().glCreates - x.debug.counters().glDeletes]; });
+  out.report = JSON.stringify(out.closed);
+  return out;
+}

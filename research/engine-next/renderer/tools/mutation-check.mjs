@@ -21,14 +21,15 @@ for (const item of ['src', 'tests', 'package.json']) cpSync(join(root, item), jo
 
 const MUTANTS = [
   ['M01', 'frame.mjs', "if (!Number.isFinite(v)) bad('F_NONFINITE'", "if (false) bad('F_NONFINITE'", 'NaN/Infinity accepted'],
-  ['M02', 'frame.mjs', "if (seenIds.has(id)) bad('F_DUP_ID'", "if (false) bad('F_DUP_ID'", 'duplicate entity ids accepted'],
-  ['M03', 'frame.mjs', "if (id < prevId) bad('F_ORDER'", "if (false) bad('F_ORDER'", 'unsorted entities accepted'],
+  // render-cost: M02/M03/M09 patterns follow the rewritten entity loop; the mutated rules are unchanged.
+  ['M02', 'frame.mjs', 'if (id <= prevId) {', 'if (id < prevId) {', 'duplicate entity ids accepted'],
+  ['M03', 'frame.mjs', "      bad('F_ORDER', entityPath(i, 'id'), 'entities must be sorted by ascending id');\n", '', 'unsorted entities accepted'],
   ['M04', 'frame.mjs', 'entities[i] = Object.freeze({', 'entities[i] = ({', 'entity records left mutable'],
   ['M05', 'frame.mjs', "return typeof value === 'object' && value !== null && brand.has(value);", "return typeof value === 'object' && value !== null;", 'any object counts as a snapshot'],
   ['M06', 'frame.mjs', "if (len > max) bad('F_SIZE'", "if (len > max + 1) bad('F_SIZE'", 'size limit off by one'],
   ['M07', 'frame.mjs', 'events: Object.freeze(events),', 'events: Object.freeze(rawEvents),', 'snapshot aliases caller-owned event objects'],
   ['M08', 'frame.mjs', "if (!('value' in d)) bad('F_ACCESSOR', `${path}.${k}`", "if (false) bad('F_ACCESSOR', `${path}.${k}`", 'accessor properties not rejected as such'],
-  ['M09', 'frame.mjs', "if (entityId !== 0 && !seenIds.has(entityId)) bad('F_EVENT_REF'", "if (false) bad('F_EVENT_REF'", 'dangling event references accepted'],
+  ['M09', 'frame.mjs', "if (entityId !== 0 && !hasEntity(entities, entities.length, entityId)) bad('F_EVENT_REF'", "if (false) bad('F_EVENT_REF'", 'dangling event references accepted'],
   ['M10', 'frame.mjs', 'v.setFloat64(o, e.scale); o += 8;', 'o += 8;', 'scale missing from the byte encoding'],
   ['M11', 'frame.mjs', "if (f.tick < 0) bad('F_RANGE'", "if (false) bad('F_RANGE'", 'negative tick accepted'],
   ['M12', 'frame.mjs', 'if (f.version !== FRAME_VERSION) bad(', 'if (false) bad(', 'unsupported frame versions accepted'],
@@ -136,6 +137,9 @@ const MUTANTS = [
   // M0.1F-G01: releaseAll options
   ['M109', 'resources.mjs', '    return this.#run(() => this.#releaseAll(this.#releaseOptions(options)));', '    const gone = this.#releaseOptions(options);\n    return this.#run(() => this.#releaseAll(gone));', 'G01: releaseAll options read before the operation lock'],
   ['M110', 'resources.mjs', "    if (!('value' in d)) throw err(ErrorCode.BAD_CONFIG, 'RELEASE_OPTIONS_ACCESSOR'", "    if (!('value' in d)) return options.deviceGone === true;\n    if (false) throw err(ErrorCode.BAD_CONFIG, 'RELEASE_OPTIONS_ACCESSOR'", 'G01: a deviceGone accessor is run'],
+  // render-cost: entities no longer go through readRecord (M08 covers the frame and its events)
+  ['M111', 'frame.mjs', "    checkEntityKeys(obj, i);\n", '', 'unknown entity keys accepted'],
+  ['M112', 'frame.mjs', "  bad('F_ACCESSOR', entityPath(i, key), 'accessor properties are not allowed');\n", '', 'entity accessor properties not rejected as such'],
 ];
 
 const testFiles = readdirSync(join(work, 'tests', 'self')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => join('tests', 'self', f));
