@@ -28,6 +28,7 @@ src/core/      순수 시뮬레이션 (렌더링·벽시계 무관)
   navmesh.js       격자 내비메시 (A* + 직선 단축, DDA lineClear)
   audio.js         음성·BGM 음정/길이 표 (WebAudio 없이 테스트 가능)
   assets.js        에셋 URI 계약 (builtin: / glb:)
+  hangul/          한글 자모 분해·합성, 초성·받침·조사, 자모 교체
 src/render/    렌더 전용 공유 모듈 (심 규칙을 넣지 않는다)
   audio.js         WebAudio 재생 + 음소거 (M 키·🔊 버튼, localStorage 저장)
   asset-loader.js  GLB 로더 (three GLTFLoader 벤더링, 실패 시 원시 폴백)
@@ -53,9 +54,25 @@ docs/          handoff.md (핸드오프 형식)
 npm run check          # 수풀리: 매니페스트 검증 + 구문 + 결정성 + 금지 API
 npm run check:fishing  # 별낚시: 매니페스트 + GLB 매직바이트 + 결정성 + 금지 API
 npm run check:star-defense  # 별수호 디펜스: 매니페스트 + GLB 매직바이트 + 웨이브·타워·승패 + 결정성 + 금지 API
-npm run check:all      # 셋 다 — 푸시 전 필수
+npm run check:hangul   # 한글 전체 음절 왕복 및 경계 조건
+npm run check:all      # 전체 검사 — 푸시 전 필수
 npm run simulate -- --seed <문자열> --frames <수>  # 헤드리스 실행, 상태 해시 출력
 ```
+
+## 한글 코어
+
+`src/core/hangul/index.js`는 렌더러에 의존하지 않는 선택형 ESM이다.
+
+```js
+import { decomposeSyllable, initialsOf, chooseParticle } from "./src/core/hangul/index.js";
+
+decomposeSyllable("한"); // { initial: "ㅎ", medial: "ㅏ", final: "ㄴ" }
+initialsOf("한글"); // "ㅎㄱ"
+chooseParticle("길", { withFinal: "으로", withoutFinal: "로", rieulException: true }); // "로"
+```
+
+현대 완성형 음절을 다루며 기본값은 입력을 정규화하지 않는다. 필요한 텍스트 처리에만
+`normalization: "NFC"`를 지정한다. 게임별 사전·조합 규칙·저장 방식과 옛한글은 범위 밖이다.
 
 ## 월드 데이터 (WorldForge)
 
