@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>알돌엔진 빠르게 그리기 비교</title>
+<style>
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body { margin: 0; background: #14181d; color: #e8ecef; font: 15px/1.5 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 12px max(12px, env(safe-area-inset-right)) 32px max(12px, env(safe-area-inset-left)); }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  h2 { font-size: 15px; margin: 20px 0 6px; }
+  #stage { display: flex; height: min(62vh, 620px); background: #88c7f0; border-radius: 8px; overflow: hidden; gap: 2px; }
+  .pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; }
+  .pane span { position: absolute; left: 8px; top: 8px; z-index: 1; background: rgba(0,0,0,.6); padding: 2px 8px; border-radius: 4px; font-size: 13px; }
+  .pane canvas { width: 100%; height: 100%; display: block; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  button { font: inherit; min-height: 44px; padding: 8px 14px; border-radius: 8px; border: 1px solid #46515c; background: #232a32; color: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { background: #2f6fb3; border-color: #6aa9e8; }
+  button.main { background: #b5502e; border-color: #e08a68; }
+  button:focus-visible { outline: 3px solid #ffd166; outline-offset: 2px; }
+  #hud { white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; margin: 10px 0 0; font-size: 14px; }
+  p { margin: 8px 0; } .dim { color: #a9b4be; font-size: 14px; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 4px; border-bottom: 1px solid #333c45; } th { vertical-align: bottom; word-break: keep-all; } th:first-child, td:first-child { text-align: left; }
+  textarea { width: 100%; height: 160px; margin-top: 8px; background: #0e1115; color: inherit; border: 1px solid #46515c; }
+  #error { background: #5c1f1f; padding: 10px 12px; border-radius: 8px; }
+  #full { display: none; position: fixed; inset: 0; background: #88c7f0; z-index: 5; } #full canvas { width: 100%; height: 100%; display: block; }
+  #progress { display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: rgba(0,0,0,.7); padding: 12px; text-align: center; padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .measuring #full, .measuring #progress { display: block; } .measuring { overflow: hidden; }
+</style>
+</head>
+<body>
+<main>
+  <h1>집과 석탑이 무너지는 장면: 알돌엔진 시제품과 three.js 비교</h1>
+  <div id="error" role="alert" hidden></div>
+  <div id="stage"></div>
+  <div class="row" role="group" aria-label="보기">
+    <button data-show="A">A 지금 방식</button><button data-show="B">B 엔진 (전)</button><button data-show="D">D 엔진 (PR #14)</button><button data-show="D1">D1 엔진 (PR #14, 확장 없이)</button><button data-show="C">C 인스턴싱</button><button data-show="C2">C2 묶음</button><button data-show="C3">C3 three.js 같은 최적화</button><button data-show="E">E 시제품</button><button data-show="E2">E2 시제품 + GPU 절약</button><button data-show="C2,E2">C2·E2 나란히</button>
+  </div>
+  <div class="row" role="group" aria-label="조건과 재생">
+    <button data-cond="equal">같은 조건</button><button data-cond="game">게임 조건</button><button id="play">일시정지</button><button id="again">처음부터</button>
+  </div>
+  <p id="what" class="dim"></p>
+  <p id="hud" aria-live="off">불러오는 중…</p>
+  <div class="row"><button id="measure" class="main">측정 시작 (약 5분)</button><button id="copy">결과 복사</button><button id="loss-btn">손실·복구 시험</button></div>
+  <p class="dim">측정하는 동안 화면을 켜 두고 다른 앱으로 넘어가지 마세요. 폰은 충전기를 빼고, 절전 모드를 끈 뒤 재는 것이 좋습니다. 결과는 이 기기에만 남고 어디로도 보내지 않습니다.</p>
+  <p id="loss"></p>
+  <section id="result" hidden>
+    <h2>측정 결과 (ms)</h2>
+    <div class="scroll"><table><thead><tr><th>방식</th><th>드로우콜 (최대)</th><th>프레임</th><th>CPU 평균 (최악 1%)</th><th>GPU까지 평균 (최악 1%)</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <p id="note" class="dim"></p>
+  </section>
+  <textarea id="text" aria-label="결과 글" readonly hidden></textarea>
+  <p id="build" class="dim"></p>
+</main>
+<div id="full"></div><div id="progress" role="status"></div>
+<!--DATA-->
+</body>
+</html>
