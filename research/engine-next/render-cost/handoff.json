@@ -1,0 +1,120 @@
+{
+  "task": "차세대 렌더러 CPU 비용 줄이기: 프레임 검증, 묶어 그리기",
+  "agent": "athena",
+  "date": "2026-12-22",
+  "repo": "aldol2678/aldol-engine",
+  "commit": "0b4afc19748e1d8d3298f747e5c94027cbe7dd13",
+  "files": [
+    "research/engine-next/m0.2a-s/README.md",
+    "research/engine-next/m0.2a-s/src/mesh-arena.mjs",
+    "research/engine-next/m0.2a-s/src/webgl2-driver.mjs",
+    "research/engine-next/render-cost/README.md",
+    "research/engine-next/render-cost/lab/before/LICENSE",
+    "research/engine-next/render-cost/lab/before/ORIGIN.md",
+    "research/engine-next/render-cost/lab/before/lab-driver.mjs",
+    "research/engine-next/render-cost/lab/before/m0.2a-s/src/mat4.mjs",
+    "research/engine-next/render-cost/lab/before/m0.2a-s/src/shapes.mjs",
+    "research/engine-next/render-cost/lab/before/m0.2a-s/src/webgl2-driver.mjs",
+    "research/engine-next/render-cost/lab/before/renderer/src/backend.mjs",
+    "research/engine-next/render-cost/lab/before/renderer/src/capabilities.mjs",
+    "research/engine-next/render-cost/lab/before/renderer/src/errors.mjs",
+    "research/engine-next/render-cost/lab/before/renderer/src/frame.mjs",
+    "research/engine-next/render-cost/lab/before/renderer/src/host.mjs",
+    "research/engine-next/render-cost/lab/before/renderer/src/resources.mjs",
+    "research/engine-next/render-cost/lab/build.mjs",
+    "research/engine-next/render-cost/lab/data/ORIGIN.md",
+    "research/engine-next/render-cost/lab/data/collapse.json.br",
+    "research/engine-next/render-cost/lab/data/house.wasm",
+    "research/engine-next/render-cost/lab/data/three.r186.js",
+    "research/engine-next/render-cost/lab/data/wasm-core.js",
+    "research/engine-next/render-cost/lab/render-cost-lab.html",
+    "research/engine-next/render-cost/lab/src/app.mjs",
+    "research/engine-next/render-cost/lab/src/page.html",
+    "research/engine-next/render-cost/lab/src/pose-hash.mjs",
+    "research/engine-next/render-cost/lab/src/r-engine.mjs",
+    "research/engine-next/render-cost/lab/src/r-three.mjs",
+    "research/engine-next/render-cost/lab/src/scene.mjs",
+    "research/engine-next/render-cost/lab/src/sim.mjs",
+    "research/engine-next/render-cost/lab/src/view.mjs",
+    "research/engine-next/render-cost/tests/driver-page.mjs",
+    "research/engine-next/render-cost/tests/driver.e2e.mjs",
+    "research/engine-next/render-cost/tests/frame-diff.test.mjs",
+    "research/engine-next/render-cost/tests/lab.e2e.mjs",
+    "research/engine-next/render-cost/tests/mesh-arena.test.mjs",
+    "research/engine-next/render-cost/tools/contract-options.mjs",
+    "research/engine-next/render-cost/tools/gl-calls.mjs",
+    "research/engine-next/renderer/src/frame.mjs",
+    "research/engine-next/renderer/tools/mutation-check.mjs"
+  ],
+  "checks": [
+    {
+      "name": "npm run check:all",
+      "result": "PASS",
+      "detail": "ALL CHECKS PASSED"
+    },
+    {
+      "name": "renderer npm test",
+      "result": "PASS",
+      "detail": "161/161"
+    },
+    {
+      "name": "geometry npm test",
+      "result": "PASS",
+      "detail": "116/116"
+    },
+    {
+      "name": "node --test verification/renderer/*.mjs verification/geometry/new-geometry.test.mjs",
+      "result": "PASS",
+      "detail": "64/64"
+    },
+    {
+      "name": "node --test verification/geometry/survivor.test.mjs",
+      "result": "PASS",
+      "detail": "7/7"
+    },
+    {
+      "name": "m0.2a-s/tests/node/m02as.test.mjs",
+      "result": "PASS",
+      "detail": "9/9"
+    },
+    {
+      "name": "m0.2a-s/tests/m02as-suite.mjs",
+      "result": "PASS",
+      "detail": "S01~S05 모두 기준을 채움(SwiftShader)"
+    },
+    {
+      "name": "renderer/tools/mutation-check.mjs (frame.mjs 14개 포함 16개만)",
+      "result": "PASS",
+      "detail": "16개 모두 잡음"
+    },
+    {
+      "name": "render-cost/tests/*.test.mjs",
+      "result": "PASS",
+      "detail": "12/12"
+    },
+    {
+      "name": "render-cost/tests/driver.e2e.mjs",
+      "result": "PASS",
+      "detail": "18/18. 깊이가 똑같은 4화소는 따로 셈"
+    },
+    {
+      "name": "render-cost/tests/lab.e2e.mjs",
+      "result": "PASS",
+      "detail": "103개 확인, 실패 0. 고치기 전 엔진과 다른 화소 0"
+    },
+    {
+      "name": "render-cost/lab/build.mjs --check",
+      "result": "PASS",
+      "detail": "SHA-256 804e3be4f35cc429cecddc4548411664825870acdaf7d40e36255c7954fae011"
+    }
+  ],
+  "notes": [
+    "PASS는 만든 쪽이 돌린 시험 결과일 뿐 정식 판정이 아니다. 기존 HOLD는 그대로다.",
+    "폰(Mali)에서 다시 재지 않았다. 클라우드 CPU는 방식끼리의 비율만 본다.",
+    "목표인 BatchedMesh에는 못 미친다(클라우드 약 2.4배).",
+    "인스턴싱과의 GPU 시간 차이 중 약 1.6ms는 원인을 확정하지 못했다.",
+    "mutation-check의 나머지 변이(고치지 않은 파일)는 돌리지 않았다.",
+    "계약 변경안과 검수할 때 볼 점은 render-cost/README.md에 있다."
+  ],
+  "verified_by": "미검증"
+}
