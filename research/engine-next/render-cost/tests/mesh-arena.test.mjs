@@ -44,11 +44,26 @@ test('무작위로 넣고 빼도 메시마다 자기 정점과 자리 번호를 
   assert.equal(arena.end, 0);
 });
 
-test('범위 잇기: 틈이 허용치 이하일 때만 하나로 잇고, 원래 범위를 모두 덮는다', () => {
-  const recs = [{ first: 30, count: 3 }, { first: 0, count: 6 }, { first: 6, count: 3 }, { first: 12, count: 3 }];
-  const list = (r) => Array.from({ length: r.length }, (_, i) => [r.firsts[i], r.counts[i]]);
-  assert.deepStrictEqual(list(joinRanges(recs, 0)), [[0, 9], [12, 3], [30, 3]]);
-  assert.deepStrictEqual(list(joinRanges(recs, 3)), [[0, 15], [30, 3]]);
-  assert.deepStrictEqual(list(joinRanges(recs, 15)), [[0, 33]]);
+const list = (r) => Array.from({ length: r.length }, (_, i) => [r.firsts[i], r.counts[i]]);
+test('범위 잇기: 순서를 지키고, 버퍼에서도 바로 뒤에 있으며 틈이 허용치 이하일 때만 잇는다', () => {
+  const [a, b, c, d] = [{ first: 0, count: 6 }, { first: 6, count: 3 }, { first: 12, count: 3 }, { first: 30, count: 3 }];
+  assert.deepStrictEqual(list(joinRanges([a, b, c, d], 0)), [[0, 9], [12, 3], [30, 3]]);
+  assert.deepStrictEqual(list(joinRanges([a, b, c, d], 3)), [[0, 15], [30, 3]]);
+  assert.deepStrictEqual(list(joinRanges([a, b, c, d], 15)), [[0, 33]]);
+  assert.deepStrictEqual(list(joinRanges([b, a], 99)), [[6, 3], [0, 6]], 'G-RC02: 뒤에 있는 것을 먼저 그리면 순서를 바꾸지 않는다');
+  assert.deepStrictEqual(list(joinRanges([a, c, b], 99)), [[0, 6], [12, 3], [6, 3]], '사이에 나중에 그릴 메시가 있으면 건너뛰어 잇지 않는다');
+  assert.deepStrictEqual(list(joinRanges([a, c], 99, [a, b, c])), [[0, 6], [12, 3]], '사이의 메시가 다른 묶음에서 그려져도 그렇다');
   assert.deepStrictEqual(list(joinRanges([], 9)), []);
+});
+
+test('범위 잇기: 어떤 순서·틈에서도, 이은 범위를 차례로 그리면 원래 목록을 차례로 그린 것과 같다', () => {
+  let x = 7; const rnd = (n) => { x = (Math.imul(x, 48271) >>> 0) % 0x7fffffff; return x % n; };
+  for (let round = 0; round < 3000; round++) {
+    const all = []; let at = 0;
+    for (let i = 1 + rnd(9); i > 0; i--) { at += rnd(3) * 3; const count = 3 * (1 + rnd(3)); all.push({ first: at, count }); at += count; }
+    for (let i = all.length - 1; i > 0; i--) if (rnd(3) === 0) { const j = rnd(i + 1); [all[i], all[j]] = [all[j], all[i]]; }
+    const recs = all.filter(() => rnd(4) !== 0), owner = new Map(all.flatMap((m) => Array.from({ length: m.count }, (_, k) => [m.first + k, m])));
+    const got = list(joinRanges(recs, rnd(4) * 3, all)).flatMap(([first, count]) => Array.from({ length: count }, (_, k) => first + k)).filter((v) => owner.has(v));
+    assert.deepStrictEqual(got, recs.flatMap((m) => Array.from({ length: m.count }, (_, k) => m.first + k)));
+  }
 });

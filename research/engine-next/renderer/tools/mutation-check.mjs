@@ -140,6 +140,8 @@ const MUTANTS = [
   // render-cost: entities no longer go through readRecord (M08 covers the frame and its events)
   ['M111', 'frame.mjs', "    checkEntityKeys(obj, i);\n", '', 'unknown entity keys accepted'],
   ['M112', 'frame.mjs', "  bad('F_ACCESSOR', entityPath(i, key), 'accessor properties are not allowed');\n", '', 'entity accessor properties not rejected as such'],
+  // G-RC01: the key list has to come from one single question
+  ['M113', 'frame.mjs', "  const own = Reflect.ownKeys(obj);\n  if (own.length > ENTITY_KEYS.length)", "  Reflect.ownKeys(obj);\n  const own = Reflect.ownKeys(obj);\n  if (own.length > ENTITY_KEYS.length)", 'G-RC01: entity keys asked for twice'],
 ];
 
 const testFiles = readdirSync(join(work, 'tests', 'self')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => join('tests', 'self', f));

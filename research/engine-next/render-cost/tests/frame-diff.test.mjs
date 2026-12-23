@@ -203,6 +203,57 @@ test('검사 도중 다른 프레임을 끼워 넣어도(재진입) 결과가 �
   for (let i = 0; i < 3; i++) same((side) => ({ version: 1, tick: 1, worldId: 'w', entities: [mk(1, i), nest(side === 'now' ? now : old), mk(3, 0)], events: [] }));
 });
 
+// G-RC01(이온): 고친 검사기가 키 목록을 두 번 물어서, 첫 물음에만 여분의 키를 보여 주는 Proxy가 통과했다.
+test('G-RC01 첫 물음에만 심벌 키를 보여 주는 Proxy는 고치기 전과 같이 거부한다', () => {
+  for (const extra of [Symbol('extra'), 'extra']) for (const drop of [null, 'yaw']) for (const on of [1, 2]) {
+    const got = same(() => {
+      const e = { id: 1, kind: 'a', x: 0, y: 0, z: 0, yaw: 0, scale: 1 }; let calls = 0;
+      if (drop) delete e[drop];
+      return { version: 1, tick: 1, worldId: 'w', events: [], entities: [new Proxy(e, { ownKeys: (t) => (++calls === on ? [...Reflect.ownKeys(t), extra] : Reflect.ownKeys(t)) })] };
+    }, `${String(extra)} ${drop} ${on}`);
+    assert.equal(got === null, on === 1 || drop !== null);
+  }
+});
+
+const TRAPS = ['getPrototypeOf', 'ownKeys', 'getOwnPropertyDescriptor', 'get', 'has', 'isExtensible'];
+/** 프레임의 모든 객체를 Proxy로 싸서, 검사기가 무엇을 어떤 순서로 묻는지 적는다. twist(번호)가 답을 바꿔치기한다. */
+function spied(log, twist) {
+  const wrap = (o, name) => new Proxy(o, Object.fromEntries(TRAPS.map((trap) => [trap, (t, ...a) => {
+    const n = log.push(`${name}.${trap}(${typeof a[0] === 'object' ? '' : String(a[0] ?? '')})`);
+    const real = Reflect[trap](t, ...(trap === 'get' ? [a[0]] : a));
+    return twist ? twist(n, trap, real, t) : real;
+  }])));
+  return (f) => wrap({ ...f, entities: wrap(f.entities.map((e, i) => wrap(e, `e${i}`)), 'entities'), events: wrap(f.events.map((e, i) => wrap(e, `v${i}`)), 'events') }, 'frame');
+}
+
+test('검사기가 입력에 묻는 것과 그 순서·횟수가 고치기 전과 똑같다', () => {
+  for (let seed = 1; seed <= 200; seed++) {
+    const logs = {}, r = rng(seed), list = scene(r, 1 + r.int(5)), bad = r.chance(0.6) ? r.int(FIELDS.length) : -1, value = r.pick(BAD_VALUES), at = r.int(list.length);
+    const events = Array.from({ length: r.int(3) }, (_, k) => event(r, k, list.map((e) => e.id)));
+    for (let again = 0; again < 2; again++) {
+      same((side) => spied((logs[side] = []))({ version: 1, tick: 1, worldId: 'w', events: events.map(clone), entities: list.map((e, i) => (i === at && bad >= 0 ? { ...e, [FIELDS[bad]]: value } : clone(e))) }), `seed ${seed}`);
+      assert.deepStrictEqual(logs.now, logs.old, `seed ${seed}`);
+    }
+  }
+});
+
+test('물을 때마다 답을 바꾸는 Proxy로도 고치기 전과 다른 결과를 얻을 수 없다', () => {
+  for (let seed = 1; seed <= 6000; seed++) {
+    const pick = rng(seed), list = scene(pick, 1 + pick.int(3)), events = pick.chance(0.4) ? [event(pick, 0, list.map((e) => e.id))] : [];
+    const s = pick.int(1e9), from = pick.int(60), rate = pick.pick([0.02, 0.1, 0.5]);
+    same(() => {
+      const r = rng(s);
+      return spied([], (n, trap, real) => {
+        if (n < from || !r.chance(rate)) return real;
+        if (trap === 'ownKeys' && !real.includes('length')) return r.pick([[...real, Symbol('q')], [...real, 'more'], real.slice(1), [...real].reverse(), [...real.slice(1), 'more'], []]);
+        if (trap === 'getOwnPropertyDescriptor' && real?.configurable) return r.pick([undefined, { ...real, value: r.pick(BAD_VALUES) }, { get() { throw new Error('getter ran'); }, configurable: true, enumerable: true }]);
+        if (trap === 'getPrototypeOf') return r.pick([null, Object.prototype, Array.prototype, {}]);
+        return real;
+      })({ version: 1, tick: 1, worldId: 'w', events: events.map(clone), entities: list.map(clone) });
+    }, `seed ${seed}`);
+  }
+});
+
 test('위 시험들이 거부 이유를 두루 지나갔다', () => {
   for (const reason of ['ok', 'F_TYPE', 'F_NOT_PLAIN', 'F_UNKNOWN_KEY', 'F_MISSING_KEY', 'F_ACCESSOR', 'F_SIZE', 'F_SPARSE', 'F_TOKEN', 'F_NOT_INTEGER', 'F_RANGE', 'F_NONFINITE', 'F_DUP_ID', 'F_ORDER', 'F_EVENT_REF', 'F_VERSION', 'F_HOSTILE']) assert.ok(seen[reason] > 0, `${reason}: ${JSON.stringify(seen)}`);
   console.log(`# 맞댄 결과 수: ${JSON.stringify(seen)}`);
