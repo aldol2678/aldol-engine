@@ -66,8 +66,11 @@ async function page(b) {
     say(ok, `폰 화면 전환 ${s}`); if (SHOTS && s.includes('E2')) await p.screenshot({ path: path.join(SHOTS, `phone-${s}.png`), fullPage: true });
   }
   say(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '폰 폭에서 옆으로 넘치지 않는다');
+  const commit = /const ENGINE = '([0-9a-f]{40})'/.exec(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../build.mjs'), 'utf8'))[1].slice(0, 7);
+  say(await p.evaluate((c) => { const e = document.getElementById('engine'), r = e.getBoundingClientRect(); return e.textContent.includes(c) && r.top + scrollY < 200 && r.height > 0; }, commit), '화면 맨 위에 엔진 커밋이 보인다', commit);
   await p.evaluate(() => __lab.measure({ rounds: 1, ticks: 6 })); if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'phone-result.png'), fullPage: true });
   await p.click('#copy'); await p.waitForTimeout(200); const t = await p.evaluate(() => navigator.clipboard.readText());
+  say(t.includes(`PR #14 엔진 커밋: ${commit}`), '복사한 결과에도 엔진 커밋이 들어간다');
   say(JSON.parse(t.slice(t.indexOf('\n{') + 1)).rows.length === 8, '측정하고 "결과 복사"로 8줄이 복사된다', `${t.length}자`); if (SHOTS) fs.writeFileSync(path.join(SHOTS, 'copied.txt'), t);
   say(!p.bad.length && !p.reqs.length, '오류와 외부 요청이 없다', p.bad.concat(p.reqs).join(' | ').slice(0, 300)); await ctx.close();
 }

@@ -31,12 +31,24 @@
 //     a changed entity are sent. An entity that is the same frozen object as in the last drawn frame is
 //     known to be unchanged without looking inside (createRenderFrame hands those out again).
 //   - Built-in shapes, and added meshes used by several entities, are drawn instanced. Added meshes used
-//     once (cut fragments) go out in one call: WEBGL_multi_draw over their exact ranges or, without the
-//     extension, plain drawArrays across the gaps, in which nothing has any area.
+//     once (cut fragments) that follow each other go out in one call: WEBGL_multi_draw over their exact
+//     ranges or, without the extension, plain drawArrays across the gaps, in which nothing has any area.
+//   - Order matters where two surfaces have the same depth: the one drawn first is seen. Built-in shapes
+//     alone are drawn shape by shape in SHAPE_NAMES order. Once a mesh has been added, or poseKind/eyeKind
+//     is set, shapes are drawn in the order the entity list first uses them. Both as before batching (G-RC02).
+//   - `size`, `offset`, `scene.fog`, `scene.near` and `scene.far` belong to the caller and are looked at in
+//     every draw(), so changing them in place shows in the next picture, as before batching (G-RC03).
 //
 // Outside the RendererBackend contract, and off unless asked for:
 //   - `assets` (returned next to `driver`): meshes and kinds added or dropped while running. The contract
 //     has no asset API yet (H-M01-08); this is a side door, not a proposal for that API.
+//     Vertices are COPIED when defineMesh() is called. The caller's array is never read again: changing it
+//     later shows nowhere, not in the next picture and not after a restored context. To change a mesh,
+//     register the new vertices under a new name, point the kinds at it, then give the old one back:
+//       defineMesh('rock#2', data); defineKind('rock', partsUsing('rock#2')); retireMesh('rock#1');
+//     Refused data throws at the first step, with the old mesh still in place. To keep the name instead:
+//     dropKind() for every kind that uses it, retireMesh(), defineMesh(), defineKind(); there the old mesh
+//     is gone before the new data is checked. Either way, do all steps between two draws.
 //   - `poseKind` / `eyeKind`: RenderFrame v1 has neither a full rotation nor a camera (H-S02). With these
 //     names set, an entity of `poseKind` right after an entity carries its quaternion in (x, y, z, yaw),
 //     and an entity of `eyeKind` carries the eye in (x, y, z) and the vertical field of view in yaw.
@@ -163,14 +175,18 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
     for (const p of parts) {
       if (!meshes.has(p.shape)) throw new TypeError(`unknown shape ${p.shape} in kind ${kind}`);
     }
-    const list = parts.map((p) => Object.freeze({
-      mesh: meshes.get(p.shape),
-      size: p.size,
-      offset: p.offset ?? [0, 0, 0],
-      yaw: p.yaw ?? 0,
-      color: hexRgb(p.color),
-      emissive: hexRgb(p.emissive ?? 0),
-    }));
+    const list = parts.map((p) => {
+      const offset = p.offset ?? [0, 0, 0];
+      return Object.freeze({
+        mesh: meshes.get(p.shape),
+        size: p.size, // the caller's own arrays; `drawn` is what the part table was last written from
+        offset,
+        drawn: [p.size[0], p.size[1], p.size[2], offset[0], offset[1], offset[2]],
+        yaw: p.yaw ?? 0,
+        color: hexRgb(p.color),
+        emissive: hexRgb(p.emissive ?? 0),
+      });
+    });
     dropKind(kind);
     for (const p of list) p.mesh.kinds++;
     kindTable.set(kind, list);
@@ -179,7 +195,7 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
   for (const [kind, parts] of Object.entries(kinds)) defineKind(kind, parts);
   const background = hexRgb(scene.background ?? 0x9fc5e8);
   const fogColor = hexRgb(scene.fogColor ?? scene.background ?? 0x9fc5e8);
-  const fog = scene.fog ?? [30, 70];
+  const fog = scene.fog ?? [30, 70]; // may be the caller's own array
   const sunLen = Math.hypot(8, 14, 6);
   const sunDir = [8 / sunLen, 14 / sunLen, 6 / sunLen];
 
@@ -200,17 +216,31 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
     data.set(parts.data);
     parts.data = data;
   }
+  /** Takes over what the caller changed in the size and offset of a part. @returns {boolean} changed */
+  function refreshPart(p) {
+    const { size, offset, drawn } = p;
+    if (Object.is(size[0], drawn[0]) && Object.is(size[1], drawn[1]) && Object.is(size[2], drawn[2])
+      && Object.is(offset[0], drawn[3]) && Object.is(offset[1], drawn[4]) && Object.is(offset[2], drawn[5])) return false;
+    for (let k = 0; k < 3; k++) { drawn[k] = size[k]; drawn[k + 3] = offset[k]; }
+    return true;
+  }
   function writePart(index, p, pose, scale) {
     if (parts.part[index] === p && parts.pose[index] === pose && parts.scale[index] === scale) return;
     parts.part[index] = p;
     parts.pose[index] = pose;
     parts.scale[index] = scale;
+    fillPart(index);
+  }
+  function fillPart(index) {
+    const p = parts.part[index];
+    const scale = parts.scale[index];
     const o = index * PART_FLOATS;
     const d = parts.data;
     if (p === null) d.fill(0, o, o + PART_FLOATS);
     else {
-      d[o] = p.offset[0] * scale; d[o + 1] = p.offset[1] * scale; d[o + 2] = p.offset[2] * scale; d[o + 3] = p.yaw;
-      d[o + 4] = p.size[0] * scale; d[o + 5] = p.size[1] * scale; d[o + 6] = p.size[2] * scale; d[o + 7] = pose;
+      const v = p.drawn;
+      d[o] = v[3] * scale; d[o + 1] = v[4] * scale; d[o + 2] = v[5] * scale; d[o + 3] = p.yaw;
+      d[o + 4] = v[0] * scale; d[o + 5] = v[1] * scale; d[o + 6] = v[2] * scale; d[o + 7] = parts.pose[index];
       d[o + 8] = p.color[0]; d[o + 9] = p.color[1]; d[o + 10] = p.color[2];
       d[o + 12] = p.emissive[0]; d[o + 13] = p.emissive[1]; d[o + 14] = p.emissive[2];
     }
@@ -225,8 +255,9 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
     turn: [], // entity index -> true: no quaternion entity follows, make one from yaw
     cameraAt: -1,
     eyeAt: -1,
-    groups: [], // instanced: { base, first, count, instances }
-    once: joinRanges([], 0),
+    calls: [], // in drawing order: { base, first, count, instances } or { base, ranges } (meshes used once)
+    ranges: 0,
+    inUse: new Map(), // part -> the indices it is written at
     parts: 0,
     unknown: 0,
   };
@@ -241,9 +272,10 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
   function makePlan(list, multiDraw) {
     plan.poseAt.length = plan.turn.length = list.length;
     plan.cameraAt = plan.eyeAt = -1;
-    plan.groups = [];
-    plan.parts = plan.unknown = 0;
-    const users = new Map(); // mesh -> [part, pose index, scale, ...]
+    plan.calls = [];
+    plan.ranges = plan.parts = plan.unknown = 0;
+    plan.inUse.clear();
+    const users = new Map(); // mesh -> [part, pose index, scale, ...], in the order of first use
     let poseCount = 0;
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
@@ -264,6 +296,7 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
       plan.poseAt[i] = poseCount * POSE_FLOATS;
       plan.turn[i] = quat;
       for (const p of list0) {
+        if (!plan.inUse.has(p)) plan.inUse.set(p, []);
         const u = users.get(p.mesh);
         if (u === undefined) users.set(p.mesh, [p, poseCount, e.scale]);
         else u.push(p, poseCount, e.scale);
@@ -272,23 +305,36 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
     }
     if (plan.parts > MAX_PARTS) throw new ContractError(ErrorCode.BUDGET_EXCEEDED, 'DRIVER_MAX_PARTS', `frame needs ${plan.parts} parts, driver holds ${MAX_PARTS}`);
     roomForParts(MAX_PARTS + arena.slotCount);
+    for (const p of plan.inUse.keys()) if (refreshPart(p)) parts.part.fill(undefined); // write the table again
+    const put = (index, p, pose, scale) => { writePart(index, p, pose, scale); plan.inUse.get(p).push(index); };
     let next = 0;
+    const isOnce = (m, u) => !m.builtin && u.length === 3;
     const once = [];
-    const onceSlots = new Set();
-    for (const [name, m] of meshes) { // built-ins first, in SHAPE_NAMES order, then in the order added
+    for (const [m, u] of users) if (isOnce(m, u)) once.push(m);
+    const byFirstUse = quat || eyeKind !== null || meshes.size > SHAPE_NAMES.length; // see the header
+    let run = []; // meshes used once, one after the other
+    const endRun = () => {
+      if (run.length === 0) return;
+      const ranges = joinRanges(run, multiDraw ? 0 : JOIN_GAP, once);
+      plan.calls.push({ base: MAX_PARTS, ranges });
+      plan.ranges += ranges.length;
+      run = [];
+    };
+    for (const m of byFirstUse ? users.keys() : meshes.values()) {
       const u = users.get(m);
       if (u === undefined) continue;
-      if (!m.builtin && u.length === 3) {
-        writePart(MAX_PARTS + m.slot, u[0], u[1], u[2]);
-        once.push(m);
-        onceSlots.add(m.slot);
+      if (isOnce(m, u)) {
+        put(MAX_PARTS + m.slot, u[0], u[1], u[2]);
+        run.push(m);
         continue;
       }
-      plan.groups.push({ name, base: next - m.slot, first: m.first, count: m.count, instances: u.length / 3 });
-      for (let k = 0; k < u.length; k += 3) writePart(next++, u[k], u[k + 1], u[k + 2]);
+      endRun();
+      plan.calls.push({ base: next - m.slot, first: m.first, count: m.count, instances: u.length / 3, ranges: null });
+      for (let k = 0; k < u.length; k += 3) put(next++, u[k], u[k + 1], u[k + 2]);
     }
+    endRun();
+    const onceSlots = new Set(once.map((m) => m.slot));
     for (let slot = 0; slot < arena.slotCount; slot++) if (!onceSlots.has(slot)) writePart(MAX_PARTS + slot, null, 0, 0);
-    plan.once = joinRanges(once, multiDraw ? 0 : JOIN_GAP);
     plan.kindsVersion = kindsVersion;
     for (let i = 0; i < list.length; i++) writePose(i, list[i]);
   }
@@ -305,6 +351,7 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
       else steady = false;
     }
     if (!steady) makePlan(list, multiDraw);
+    else for (const [p, at] of plan.inUse) if (refreshPart(p)) for (const index of at) fillPart(index);
     plan.entities = list;
   }
 
@@ -317,7 +364,7 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
   let res = null;
   const counters = { opens: 0, closes: 0, draws: 0, glCreates: 0, glDeletes: 0, allocRefused: 0, unknownKinds: 0 };
   const last = { camera: null, viewProj: null, surface: null, stats: null };
-  const seen = { camera: null, eye: null, surface: null }; // what last.viewProj was made from
+  const seen = { camera: null, eye: null, surface: null, near: 0, far: 0, fog0: 0, fog1: 0 }; // what the uniforms were made from
 
   const deleteGl = (rec) => {
     if (rec.obj === null) return;
@@ -463,7 +510,14 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
   // Camera from the reserved "camera" entity (look-at target) and, if there is one, the eye entity.
   function setCamera(camera, eyeEntity) {
     const surface = last.surface;
-    if (seen.surface !== surface || seen.camera !== camera || seen.eye !== eyeEntity) {
+    const near = scene.near ?? CAMERA_RIG.near;
+    const far = scene.far ?? CAMERA_RIG.far;
+    if (seen.surface !== surface || !Object.is(seen.fog0, fog[0]) || !Object.is(seen.fog1, fog[1])) {
+      gl.uniform2fv(res.uniforms.fog, fog);
+      seen.fog0 = fog[0];
+      seen.fog1 = fog[1];
+    }
+    if (seen.surface !== surface || seen.camera !== camera || seen.eye !== eyeEntity || !Object.is(seen.near, near) || !Object.is(seen.far, far)) {
       const target = camera === null ? [0, 0, 0] : [camera.x, camera.y, camera.z];
       const eye = eyeEntity !== null ? [eyeEntity.x, eyeEntity.y, eyeEntity.z]
         : [target[0] + CAMERA_RIG.eyeOffset[0], target[1] + CAMERA_RIG.eyeOffset[1], target[2] + CAMERA_RIG.eyeOffset[2]];
@@ -471,12 +525,14 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
       const aspect = surface.width / surface.height;
       const view = lookAt(eye, target);
       last.camera = { eye, target, fovY, aspect };
-      last.viewProj = multiply(perspective(fovY, aspect, scene.near ?? CAMERA_RIG.near, scene.far ?? CAMERA_RIG.far), view);
+      last.viewProj = multiply(perspective(fovY, aspect, near, far), view);
       gl.uniformMatrix4fv(res.uniforms.viewProj, false, last.viewProj);
       gl.uniformMatrix4fv(res.uniforms.view, false, view);
       seen.surface = surface;
       seen.camera = camera;
       seen.eye = eyeEntity;
+      seen.near = near;
+      seen.far = far;
     }
   }
 
@@ -533,12 +589,12 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
         viewProj: gl.getUniformLocation(prog.obj, 'uViewProj'),
         view: gl.getUniformLocation(prog.obj, 'uView'),
         base: gl.getUniformLocation(prog.obj, 'uBase'),
+        fog: gl.getUniformLocation(prog.obj, 'uFog'),
       };
       gl.useProgram(prog.obj);
       gl.uniform1i(gl.getUniformLocation(prog.obj, 'uPoses'), 0);
       gl.uniform1i(gl.getUniformLocation(prog.obj, 'uParts'), 1);
       gl.uniform3fv(gl.getUniformLocation(prog.obj, 'uFogColor'), fogColor);
-      gl.uniform2fv(gl.getUniformLocation(prog.obj, 'uFog'), fog);
       gl.uniform3fv(gl.getUniformLocation(prog.obj, 'uSunDir'), sunDir);
       roomForParts(MAX_PARTS + arena.slotCount);
       sendTexture(ctx, 'poses', 0, poses);
@@ -575,15 +631,13 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
       }
       setCamera(plan.cameraAt < 0 ? null : list[plan.cameraAt], plan.eyeAt < 0 ? null : list[plan.eyeAt]);
       let drawCalls = 0;
-      for (const g of plan.groups) {
-        gl.uniform1i(res.uniforms.base, g.base);
-        gl.drawArraysInstanced(gl.TRIANGLES, g.first, g.count, g.instances);
-        drawCalls++;
-      }
-      const once = plan.once;
-      if (once.length > 0) {
-        gl.uniform1i(res.uniforms.base, MAX_PARTS);
-        if (once.length > 1 && multiDraw !== null) {
+      for (const c of plan.calls) {
+        gl.uniform1i(res.uniforms.base, c.base);
+        const once = c.ranges;
+        if (once === null) {
+          gl.drawArraysInstanced(gl.TRIANGLES, c.first, c.count, c.instances);
+          drawCalls++;
+        } else if (once.length > 1 && multiDraw !== null) {
           multiDraw.multiDrawArraysWEBGL(gl.TRIANGLES, once.firsts, 0, once.counts, 0, once.length);
           drawCalls++;
         } else {
@@ -595,7 +649,7 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
       if (gl.isContextLost()) throw lostError('LOST_DURING_DRAW');
       counters.draws++;
       const stats = { drawCalls, entities: list.length, parts: plan.parts, events: frame.events.length, unknownKinds: plan.unknown };
-      last.stats = { ...stats, sentBytes: sent, ranges: once.length };
+      last.stats = { ...stats, sentBytes: sent, ranges: plan.ranges };
       return stats;
     },
     close(ctx, info) {
@@ -634,7 +688,10 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
   // Meshes and kinds while running (see the header). Only bookkeeping happens here: the GL work, and the
   // charge to the ledger, comes with the next draw().
   const assets = Object.freeze({
-    /** @param {string} name @param {Float32Array} data triangle list, [px, py, pz, nx, ny, nz] per vertex */
+    /**
+     * Copies `data`; later changes to it are not seen (how to change a mesh: see the header).
+     * @param {string} name not in use @param {Float32Array} data triangle list, [px, py, pz, nx, ny, nz] per vertex
+     */
     defineMesh(name, data) {
       if (typeof name !== 'string' || name === '') throw new TypeError('mesh name must be a non-empty string');
       if (meshes.has(name)) throw new TypeError(`mesh ${name} exists already`);

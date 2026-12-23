@@ -115,18 +115,29 @@ export class MeshArena {
 }
 
 /**
- * Joins vertex ranges into as few ranges as possible. Neighbours up to `maxGap` vertices apart become
- * one range; what lies in the gap must draw nothing (zeroed, or a mesh whose table entry has size 0).
- * @param {Array<{first:number,count:number}>} recs @param {number} maxGap
+ * Joins vertex ranges into fewer ranges WITHOUT changing the order they are drawn in: of two surfaces at the
+ * same depth the one drawn first is seen (G-RC02). A range grows only by the mesh that comes next in the
+ * list, lies after it in the buffer at most `maxGap` vertices away, and has no other mesh of `drawn` in
+ * between. Whatever else lies in the gap must draw nothing (zeroed, or a mesh whose table entry has size 0).
+ * @param {Array<{first:number,count:number}>} recs in drawing order @param {number} maxGap
+ * @param {Array<{first:number}>} [drawn] every mesh whose table entry is not empty, `recs` among them
  * @returns {{firsts:Int32Array,counts:Int32Array,length:number}}
  */
-export function joinRanges(recs, maxGap) {
-  const sorted = [...recs].sort((a, b) => a.first - b.first);
-  const firsts = new Int32Array(sorted.length);
-  const counts = new Int32Array(sorted.length);
+export function joinRanges(recs, maxGap, drawn = recs) {
+  const firsts = new Int32Array(recs.length);
+  const counts = new Int32Array(recs.length);
+  const starts = maxGap > 0 ? Float64Array.from(drawn, (r) => r.first).sort() : null;
+  const nextStart = (from) => { // the first drawn mesh at or after `from`
+    let lo = 0;
+    let hi = starts.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (starts[mid] < from) lo = mid + 1; else hi = mid; }
+    return starts[lo];
+  };
   let n = 0;
-  for (const r of sorted) {
-    if (n > 0 && r.first - (firsts[n - 1] + counts[n - 1]) <= maxGap) counts[n - 1] = r.first + r.count - firsts[n - 1];
+  for (const r of recs) {
+    const end = n > 0 ? firsts[n - 1] + counts[n - 1] : 0;
+    const gap = r.first - end;
+    if (n > 0 && gap >= 0 && gap <= maxGap && (gap === 0 || nextStart(end) === r.first)) counts[n - 1] = r.first + r.count - firsts[n - 1];
     else { firsts[n] = r.first; counts[n] = r.count; n++; }
   }
   return { firsts, counts, length: n };

@@ -215,7 +215,7 @@ function table() {
 }
 export function report() {
   if (!results && !lossResult) return '';
-  const L = ['알돌엔진 빠르게 그리기 시제품 비교 결과 (《마법사 샌드박스》 집·석탑 붕괴)'];
+  const L = ['알돌엔진 빠르게 그리기 시제품 비교 결과 (《마법사 샌드박스》 집·석탑 붕괴)', `PR #14 엔진 커밋: ${meta.engine.slice(0, 7)} · 빌드 ${meta.id}`];
   if (results) {
     const r0 = results.rows[0];
     L.push(`GPU: ${results.gpu}${results.software ? ' (소프트웨어 렌더링: 성능 판단에 쓰지 않음)' : ''}`, `화면: ${r0.px.join('×')} px, DPR ${results.dpr}, 터치 ${results.touch ? '예' : '아니오'}`, `기기: ${results.ua}`, `WEBGL_multi_draw: ${results.multiDraw ? '있음' : '없음 (C2의 드로우콜은 화면 숫자보다 많습니다)'}`, `시각: ${results.when} · ${results.rounds}회 왕복${results.hidden ? ' · 화면이 가려진 적 있음(다시 재야 함)' : ''}`, `게임 ${results.build.game.slice(0, 7)} · 고치기 전 엔진 ${results.build.before.slice(0, 7)} · PR #14 엔진 소스 ${results.build.after} · 시제품 소스 ${results.build.fast} · 빌드 ${results.build.id}`, '', '방식 | 조건 | 드로우콜 중앙/최대 | 프레임 ms 중앙/최악1% | CPU ms 평균/최악1% (그중 자세 읽기) | GPU까지 끝낸 ms 중앙/최악1% | GPU 타이머 ms | 게임과 같은 자세');
@@ -286,7 +286,8 @@ async function boot() {
     setTimeout(() => { $('copy').textContent = '결과 복사'; }, 2500);
   });
   let rz = 0; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (!busy) show(mode.kinds, mode.cond).catch(fail); }, 250); });
-  $('build').textContent = `게임 ${meta.game.slice(0, 7)} · 고치기 전 엔진 ${meta.before.slice(0, 7)} · PR #14 엔진 소스 ${meta.after} · 시제품 소스 ${meta.fast} · 빌드 ${meta.id}`;
+  $('engine').innerHTML = `D·D1의 엔진: PR #14 커밋 <b>${meta.engine.slice(0, 7)}</b> · 이 페이지의 빌드 <b>${meta.id}</b>`;
+  $('build').textContent = `게임 ${meta.game.slice(0, 7)} · 고치기 전 엔진 ${meta.before.slice(0, 7)} · PR #14 엔진 ${meta.engine.slice(0, 7)} (소스 ${meta.after}) · 시제품 소스 ${meta.fast} · 빌드 ${meta.id}`;
   setInterval(hud, 500);
   if (Q.has('idle')) busy = true; else { await show(['E2'], 'equal'); requestAnimationFrame(frame); }
   window.__lab = { sim, trace, KINDS, OPT, make, kill, measure, lossTest, pixels, report, show, state: () => ({ mode, live, results, busy }) };

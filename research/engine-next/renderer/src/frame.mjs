@@ -102,14 +102,13 @@ let accepted = Object.freeze([]); // entities of the last accepted frame; only e
 
 const entityPath = (i, key) => (key === undefined ? `frame.entities[${i}]` : `frame.entities[${i}].${key}`);
 
-// Exactly the seven known keys, nothing hidden: getOwnPropertyNames sees non-enumerable names too.
+// Exactly the seven known keys, nothing hidden. The object is asked ONCE, for names and symbols together:
+// a Proxy can answer a second question differently (G-RC01).
 function checkEntityKeys(obj, i) {
-  const names = Object.getOwnPropertyNames(obj);
-  const symbols = Object.getOwnPropertySymbols(obj).length;
-  if (names.length + symbols > ENTITY_KEYS.length) bad('F_UNKNOWN_KEY', entityPath(i), 'unexpected extra keys');
-  if (symbols !== 0) bad('F_UNKNOWN_KEY', entityPath(i), 'unexpected key');
-  for (let k = 0; k < names.length; k++) {
-    if (names[k] !== ENTITY_KEYS[k] && !ENTITY_KEYS.includes(names[k])) bad('F_UNKNOWN_KEY', entityPath(i), 'unexpected key');
+  const own = Reflect.ownKeys(obj);
+  if (own.length > ENTITY_KEYS.length) bad('F_UNKNOWN_KEY', entityPath(i), 'unexpected extra keys');
+  for (let k = 0; k < own.length; k++) {
+    if (own[k] !== ENTITY_KEYS[k] && !ENTITY_KEYS.includes(own[k])) bad('F_UNKNOWN_KEY', entityPath(i), 'unexpected key');
   }
 }
 

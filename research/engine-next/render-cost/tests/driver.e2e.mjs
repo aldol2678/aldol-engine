@@ -1,4 +1,4 @@
-// 고친 드라이버를 실제 브라우저(소프트웨어 WebGL2)에서 확인한다.   node tests/driver.e2e.mjs [--only supuli,random,faults]
+// 고친 드라이버를 실제 브라우저(소프트웨어 WebGL2)에서 확인한다.   node tests/driver.e2e.mjs [--only supuli,random,order,live,update,faults]
 // 화면은 '비슷하다'가 아니라 모든 화소가 비트까지 같은지로 본다. 성능은 재지 않는다.
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -33,11 +33,32 @@ const jobs = {
     await Promise.all([11, 22, 33].map(async (seed) => {
       const r = await run('random', seed, 120);
       const more = `메시 최대 ${r.maxLive}개, 드로우콜 최대 전 ${r.maxCalls.before} / 후 ${r.maxCalls.multi} / 확장 없이 ${r.maxCalls.plain}, 구간 최대 ${r.maxRanges}, 색 ${r.colours}가지, 손실·복구 ${r.loss}회, 다시 쓴 엔티티 ${r.reused}`;
-      say(r.before === 0 && r.colours > 100, `메시가 들고 나는 장면 ${seed}: 고치기 전 드라이버와 같다`, `다른 화소 ${r.before} (깊이가 똑같아 순서로 갈린 화소 ${r.ties}개는 따로 셈, 견준 화소 ${r.pixels}); ${more}`);
+      say(r.before === 0 && r.colours > 100, `메시가 들고 나는 장면 ${seed}: 고치기 전 드라이버와 같다`, `다른 화소 ${r.before} (견준 화소 ${r.pixels}, 등록한 뒤 배열을 고친 횟수 ${r.mutated}); ${more}`);
       say(r.plain === 0, `메시가 들고 나는 장면 ${seed}: WEBGL_multi_draw가 없는 길도 같다`, `다른 화소 ${r.plain}`);
       say(r.fresh === 0, `메시가 들고 나는 장면 ${seed}: 바뀐 것만 보낸 화면이 막 만든 드라이버의 화면과 같다`, `다른 화소 ${r.fresh}`);
       say(r.objects <= 8, `메시가 들고 나는 장면 ${seed}: GPU 자원 개수가 메시 수를 따라 늘지 않는다`, `${r.objects}개`);
     }));
+  },
+  async order() {
+    await Promise.all([1, 2].map(async (seed) => {
+      const r = await run('order', seed, 60);
+      if (seed === 1) say(r.ion.every(([b, c, n]) => b === 0 && c === 0 && n > 1), 'G-RC02 등록 순서와 반대로 그린 같은 깊이의 두 삼각형이 고치기 전과 같다', `다른 화소 [multi_draw, 없이, 색 수] ${JSON.stringify(r.ion)}`);
+      say(r.differ === 0 && r.plain === 0 && r.tied > 10000 && r.colours > 20, `G-RC02 같은 깊이의 면이 겹치는 장면 ${seed}: 고치기 전과 같다 (두 길 모두)`, `다른 화소 ${r.differ} / ${r.plain}, 순서로 갈릴 수 있던 화소 ${r.tied}, 드로우콜 최대 ${r.calls.join('/')}`);
+      say(r.fresh === 0, `G-RC02 같은 깊이의 면이 겹치는 장면 ${seed}: 메시를 등록한 순서는 화면에 영향이 없다`, `다른 화소 ${r.fresh}`);
+      say(r.stock === 0 && r.stockTied > 0, `기본 도형만 쓰면 원래 드라이버의 도형 순서를 지킨다 ${seed}`, `다른 화소 ${r.stock}, 순서로 갈릴 수 있던 화소 ${r.stockTied}`);
+    }));
+  },
+  async live() {
+    for (const [mode, name, changed, wrong] of await run('live')) say(wrong === 0 && (name === '처음' || changed > 100), `G-RC03 등록한 뒤 고친 값이 고치기 전처럼 나타난다: ${mode} ${name}`, `바뀐 화소 ${changed}, 고치기 전과 다른 화소 ${wrong}`);
+  },
+  async update() {
+    const r = await run('update');
+    say(r.copied.length === 8 && r.copied.every((n) => n === 0), '정점은 등록할 때 베낀다: 원본을 고쳐도 첫 그림, 다음 그림, 복구한 뒤의 그림이 그대로다', `다른 화소 ${r.copied.join()}`);
+    say(r.safe === 0 && r.changed > 100, '새 이름으로 등록하고 옛 메시를 버리면, 막 만든 드라이버의 그림과 같다', `다른 화소 ${r.safe}, 그림이 바뀐 횟수 ${r.changed}/120`);
+    say(r.keep === 0, '버리고 다시 등록해도(같은 이름 포함) 막 만든 드라이버의 그림과 같다', `다른 화소 ${r.keep}`);
+    say(r.refused, '새 정점이 틀리면 거절하고, 옛 그림이 그대로 남는다');
+    say(new Set(r.live).size === 1, '메시를 60번 바꿔도 자원 수와 크기가 늘지 않는다', r.live.join(' | '));
+    say(r.closed.every((n) => n === 0), '메시를 바꾼 뒤 닫아도 GPU 자원이 남지 않는다', r.closed.join());
   },
   async faults() {
     const r = await run('faults');
