@@ -1,0 +1,74 @@
+{
+  "task": "PR #14 재검수 조건: 정점을 베끼는 규칙과 바꾸는 방법",
+  "agent": "athena",
+  "date": "2026-12-23",
+  "repo": "aldol2678/aldol-engine",
+  "commit": "582c5d4648cb55fdbbefaaed1d32ab53f0257a7f",
+  "previous_commit": "d6240341032038abad3860a7306cf6c110ec79ac",
+  "files": [
+    "research/engine-next/m0.2a-s/src/webgl2-driver.mjs",
+    "research/engine-next/render-cost/README.md",
+    "research/engine-next/render-cost/lab/render-cost-lab.html",
+    "research/engine-next/render-cost/tests/driver-page.mjs",
+    "research/engine-next/render-cost/tests/driver.e2e.mjs"
+  ],
+  "checks": [
+    {
+      "name": "npm run check:all",
+      "result": "PASS",
+      "detail": "ALL CHECKS PASSED"
+    },
+    {
+      "name": "renderer npm test",
+      "result": "PASS",
+      "detail": "164/164"
+    },
+    {
+      "name": "geometry npm test",
+      "result": "PASS",
+      "detail": "116/116"
+    },
+    {
+      "name": "독립 검증 Node 시험",
+      "result": "PASS",
+      "detail": "64/64, survivor 7/7"
+    },
+    {
+      "name": "render-cost 단위 + m02as Node",
+      "result": "PASS",
+      "detail": "25/25 (16 + 9)"
+    },
+    {
+      "name": "m0.2a-s/tests/m02as-suite.mjs",
+      "result": "PASS",
+      "detail": "S01~S05 모두 기준을 채움(SwiftShader)"
+    },
+    {
+      "name": "render-cost/tests/driver.e2e.mjs",
+      "result": "PASS",
+      "detail": "46/46 (새 update 6개 포함)"
+    },
+    {
+      "name": "render-cost/tests/lab.e2e.mjs --wizard",
+      "result": "PASS",
+      "detail": "101/101"
+    },
+    {
+      "name": "새 규칙을 일부러 망가뜨리기 4개(저장소에 넣지 않은 일회용)",
+      "result": "PASS",
+      "detail": "4개 모두 잡음"
+    },
+    {
+      "name": "render-cost/lab/build.mjs --check",
+      "result": "PASS",
+      "detail": "SHA-256 c51c71a01e1580e158c9fc17c7ceddc024caccd480a349eb5a8f59616ad4715a"
+    }
+  ],
+  "notes": [
+    "PASS는 만든 쪽이 돌린 시험 결과일 뿐 정식 판정이 아니다. 기존 HOLD는 그대로다.",
+    "드라이버의 실행 코드는 95cd854와 같고 주석만 바뀌었다. 그래서 CPU와 renderer 변이 시험은 다시 돌리지 않았다. 앞 결과: 113개 중 112개 잡음, M104 생존.",
+    "앞 핸드오프의 lab.e2e '98개'는 잘못 센 것이고 101개가 맞다.",
+    "폰(Mali)과 실제 GPU에서 재지 않았다."
+  ],
+  "verified_by": "미검증"
+}
