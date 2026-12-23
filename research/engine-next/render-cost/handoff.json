@@ -1,29 +1,18 @@
 {
-  "task": "PR #14 회귀 G-RC01·G-RC02·G-RC03 고치기",
+  "task": "PR #14 재검수 조건: 정점을 베끼는 규칙과 바꾸는 방법",
   "agent": "athena",
   "date": "2026-12-23",
   "repo": "aldol2678/aldol-engine",
-  "commit": "d6240341032038abad3860a7306cf6c110ec79ac",
-  "previous_commit": "0b4afc19748e1d8d3298f747e5c94027cbe7dd13",
+  "commit": "582c5d4648cb55fdbbefaaed1d32ab53f0257a7f",
+  "previous_commit": "d6240341032038abad3860a7306cf6c110ec79ac",
   "files": [
-    "research/engine-next/m0.2a-s/src/mesh-arena.mjs",
     "research/engine-next/m0.2a-s/src/webgl2-driver.mjs",
     "research/engine-next/render-cost/README.md",
     "research/engine-next/render-cost/lab/render-cost-lab.html",
     "research/engine-next/render-cost/tests/driver-page.mjs",
-    "research/engine-next/render-cost/tests/driver.e2e.mjs",
-    "research/engine-next/render-cost/tests/frame-diff.test.mjs",
-    "research/engine-next/render-cost/tests/mesh-arena.test.mjs",
-    "research/engine-next/renderer/src/frame.mjs",
-    "research/engine-next/renderer/tests/self/11-entity-reads.test.mjs",
-    "research/engine-next/renderer/tools/mutation-check.mjs"
+    "research/engine-next/render-cost/tests/driver.e2e.mjs"
   ],
   "checks": [
-    {
-      "name": "고치기 전 재현",
-      "result": "PASS",
-      "detail": "새 시험이 세 건 모두에서 실패: 검사기 6개, 같은 깊이 5개, 고친 값 11개"
-    },
     {
       "name": "npm run check:all",
       "result": "PASS",
@@ -32,7 +21,7 @@
     {
       "name": "renderer npm test",
       "result": "PASS",
-      "detail": "164/164 (새 시험 3개 포함)"
+      "detail": "164/164"
     },
     {
       "name": "geometry npm test",
@@ -40,19 +29,14 @@
       "detail": "116/116"
     },
     {
-      "name": "node --test verification/renderer/*.mjs verification/geometry/new-geometry.test.mjs",
+      "name": "독립 검증 Node 시험",
       "result": "PASS",
-      "detail": "64/64"
+      "detail": "64/64, survivor 7/7"
     },
     {
-      "name": "node --test verification/geometry/survivor.test.mjs",
+      "name": "render-cost 단위 + m02as Node",
       "result": "PASS",
-      "detail": "7/7"
-    },
-    {
-      "name": "m0.2a-s/tests/node/m02as.test.mjs",
-      "result": "PASS",
-      "detail": "9/9"
+      "detail": "25/25 (16 + 9)"
     },
     {
       "name": "m0.2a-s/tests/m02as-suite.mjs",
@@ -60,43 +44,31 @@
       "detail": "S01~S05 모두 기준을 채움(SwiftShader)"
     },
     {
-      "name": "renderer/tools/mutation-check.mjs (전체 113개)",
-      "result": "FAIL",
-      "detail": "112개 잡음, M104 생존(바꾸지 않은 resources.mjs, 범위 밖)"
-    },
-    {
-      "name": "드라이버 규칙 9개를 하나씩 망가뜨리기(저장소에 넣지 않은 일회용)",
-      "result": "PASS",
-      "detail": "9개 모두 잡음"
-    },
-    {
-      "name": "render-cost/tests/*.test.mjs",
-      "result": "PASS",
-      "detail": "16/16"
-    },
-    {
       "name": "render-cost/tests/driver.e2e.mjs",
       "result": "PASS",
-      "detail": "40/40. 깊이가 같은 화소의 예외를 없앰"
+      "detail": "46/46 (새 update 6개 포함)"
     },
     {
       "name": "render-cost/tests/lab.e2e.mjs --wizard",
       "result": "PASS",
-      "detail": "98개 확인, 실패 0. 고치기 전 엔진과 다른 화소 0"
+      "detail": "101/101"
+    },
+    {
+      "name": "새 규칙을 일부러 망가뜨리기 4개(저장소에 넣지 않은 일회용)",
+      "result": "PASS",
+      "detail": "4개 모두 잡음"
     },
     {
       "name": "render-cost/lab/build.mjs --check",
       "result": "PASS",
-      "detail": "SHA-256 54f4b58172c17fa778eb8b096bb64d771ce40d30379c33a3aa4546d8224586b6"
+      "detail": "SHA-256 c51c71a01e1580e158c9fc17c7ceddc024caccd480a349eb5a8f59616ad4715a"
     }
   ],
   "notes": [
     "PASS는 만든 쪽이 돌린 시험 결과일 뿐 정식 판정이 아니다. 기존 HOLD는 그대로다.",
-    "클라우드 CPU 평균: 엔진 0.78ms(고치기 전 1.89의 41%). c897c43은 같은 때 0.68ms였다. 는 몫은 G-RC01을 고친 값이다.",
-    "목표인 BatchedMesh에는 못 미친다(클라우드 약 2.3배).",
-    "폰(Mali)에서 재지 않았다.",
-    "GPU까지 나눠 잰 표는 c897c43의 값이고 다시 재지 않았다.",
-    "assets.defineMesh의 정점 배열은 등록할 때 베낀다(고치기 전 실험용 드라이버와 다름, 계약 밖). render-cost/README.md에 적었다."
+    "드라이버의 실행 코드는 95cd854와 같고 주석만 바뀌었다. 그래서 CPU와 renderer 변이 시험은 다시 돌리지 않았다. 앞 결과: 113개 중 112개 잡음, M104 생존.",
+    "앞 핸드오프의 lab.e2e '98개'는 잘못 센 것이고 101개가 맞다.",
+    "폰(Mali)과 실제 GPU에서 재지 않았다."
   ],
   "verified_by": "미검증"
 }
