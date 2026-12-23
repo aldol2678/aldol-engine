@@ -42,6 +42,13 @@
 // Outside the RendererBackend contract, and off unless asked for:
 //   - `assets` (returned next to `driver`): meshes and kinds added or dropped while running. The contract
 //     has no asset API yet (H-M01-08); this is a side door, not a proposal for that API.
+//     Vertices are COPIED when defineMesh() is called. The caller's array is never read again: changing it
+//     later shows nowhere, not in the next picture and not after a restored context. To change a mesh,
+//     register the new vertices under a new name, point the kinds at it, then give the old one back:
+//       defineMesh('rock#2', data); defineKind('rock', partsUsing('rock#2')); retireMesh('rock#1');
+//     Refused data throws at the first step, with the old mesh still in place. To keep the name instead:
+//     dropKind() for every kind that uses it, retireMesh(), defineMesh(), defineKind(); there the old mesh
+//     is gone before the new data is checked. Either way, do all steps between two draws.
 //   - `poseKind` / `eyeKind`: RenderFrame v1 has neither a full rotation nor a camera (H-S02). With these
 //     names set, an entity of `poseKind` right after an entity carries its quaternion in (x, y, z, yaw),
 //     and an entity of `eyeKind` carries the eye in (x, y, z) and the vertical field of view in yaw.
@@ -681,7 +688,10 @@ export function createWebGL2Driver({ canvas, gl, kinds, scene = {}, poseKind = n
   // Meshes and kinds while running (see the header). Only bookkeeping happens here: the GL work, and the
   // charge to the ledger, comes with the next draw().
   const assets = Object.freeze({
-    /** @param {string} name @param {Float32Array} data triangle list, [px, py, pz, nx, ny, nz] per vertex */
+    /**
+     * Copies `data`; later changes to it are not seen (how to change a mesh: see the header).
+     * @param {string} name not in use @param {Float32Array} data triangle list, [px, py, pz, nx, ny, nz] per vertex
+     */
     defineMesh(name, data) {
       if (typeof name !== 'string' || name === '') throw new TypeError('mesh name must be a non-empty string');
       if (meshes.has(name)) throw new TypeError(`mesh ${name} exists already`);

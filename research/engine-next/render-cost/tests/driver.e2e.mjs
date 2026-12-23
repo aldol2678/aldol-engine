@@ -1,4 +1,4 @@
-// 고친 드라이버를 실제 브라우저(소프트웨어 WebGL2)에서 확인한다.   node tests/driver.e2e.mjs [--only supuli,random,order,live,faults]
+// 고친 드라이버를 실제 브라우저(소프트웨어 WebGL2)에서 확인한다.   node tests/driver.e2e.mjs [--only supuli,random,order,live,update,faults]
 // 화면은 '비슷하다'가 아니라 모든 화소가 비트까지 같은지로 본다. 성능은 재지 않는다.
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -50,6 +50,15 @@ const jobs = {
   },
   async live() {
     for (const [mode, name, changed, wrong] of await run('live')) say(wrong === 0 && (name === '처음' || changed > 100), `G-RC03 등록한 뒤 고친 값이 고치기 전처럼 나타난다: ${mode} ${name}`, `바뀐 화소 ${changed}, 고치기 전과 다른 화소 ${wrong}`);
+  },
+  async update() {
+    const r = await run('update');
+    say(r.copied.length === 8 && r.copied.every((n) => n === 0), '정점은 등록할 때 베낀다: 원본을 고쳐도 첫 그림, 다음 그림, 복구한 뒤의 그림이 그대로다', `다른 화소 ${r.copied.join()}`);
+    say(r.safe === 0 && r.changed > 100, '새 이름으로 등록하고 옛 메시를 버리면, 막 만든 드라이버의 그림과 같다', `다른 화소 ${r.safe}, 그림이 바뀐 횟수 ${r.changed}/120`);
+    say(r.keep === 0, '버리고 다시 등록해도(같은 이름 포함) 막 만든 드라이버의 그림과 같다', `다른 화소 ${r.keep}`);
+    say(r.refused, '새 정점이 틀리면 거절하고, 옛 그림이 그대로 남는다');
+    say(new Set(r.live).size === 1, '메시를 60번 바꿔도 자원 수와 크기가 늘지 않는다', r.live.join(' | '));
+    say(r.closed.every((n) => n === 0), '메시를 바꾼 뒤 닫아도 GPU 자원이 남지 않는다', r.closed.join());
   },
   async faults() {
     const r = await run('faults');

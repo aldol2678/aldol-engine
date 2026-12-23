@@ -202,6 +202,50 @@ export async function live() {
   return out;
 }
 
+/** 정점 배열은 등록할 때 베낀다. 바꾸려면 정해진 순서로 다시 등록한다 */
+export async function update() {
+  const scene = { background: 0x88c7f0, fog: [100, 200] }, out = { copied: [], safe: 0, keep: 0, changed: 0, live: [], closed: [] };
+  const held = (x) => x.debug.counters().glCreates - x.debug.counters().glDeletes;
+  const lose = async (x) => { // 돌려주는 값: 컨텍스트와 함께 사라져서 지울 수 없는 객체 수
+    const gone = held(x);
+    const ext = x.gl.getExtension('WEBGL_lose_context'), lost = new Promise((f) => x.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); f(); }, { once: true }));
+    ext.loseContext(); await lost; x.try(input());
+    const back = new Promise((f) => x.canvas.addEventListener('webglcontextrestored', f, { once: true })); await new Promise((f) => setTimeout(f, 20)); ext.restoreContext(); await back;
+    must(x.host.requestRecovery({ confirm: after.RECOVERY_CONFIRMATION, lostGeneration: x.host.status().lostGeneration }));
+    return gone;
+  };
+  const parts = (shape) => [{ shape, size: [1, 1, 1], color: 0xcc4422 }, { shape: 'box', size: [0.4, 0.4, 0.4], offset: [1.4, 0, 0], color: 0x2244aa }];
+  const input = () => world([at(1, 'rock', { yaw: 0.3 }), at(2, 'twin', { x: -1.5 }), ...FRONT]); // 두 종류가 한 메시를 나눠 쓴다
+  const make = (engine, create, extra) => open(engine, create, { scene, kinds: {}, ...extra });
+  const put = (x, name, data) => { x.assets.defineMesh(name, data); for (const k of ['rock', 'twin']) x.assets.defineKind(k, parts(name)); };
+  const fresh = (data) => { const d = make(AFTER, createAfter, POSE); put(d, 'only', data); const p = d.draw(input()); d.close(); return p; };
+  for (const faults of [{}, { noMultiDraw: true }]) {
+    const x = make(AFTER, createAfter, { ...POSE, faults });
+    const data = blob(mulberry(5), 40), want = fresh(data);
+    put(x, 'm0', data); data.fill(0.5); // 첫 그림 전에 원본을 고친다
+    out.copied.push(differ(x.draw(input()), want)); data.fill(-0.5); out.copied.push(differ(x.draw(input()), want));
+    let gone = await lose(x); out.copied.push(differ(x.draw(input()), want));
+    let prev = want;
+    for (let n = 1; n <= 60; n++) { // 삼각형 수를 바꿔 가며 되풀이한다
+      const next = blob(mulberry(100 + n), 1 + (n * 7) % 50);
+      if (n % 2) { put(x, `m${n}`, next); x.assets.retireMesh(`m${n - 1}`); } // 권하는 순서: 새 이름으로 등록 → 종류를 바꿔 단다 → 옛것을 버린다
+      else { for (const k of ['rock', 'twin']) x.assets.dropKind(k); x.assets.retireMesh(`m${n - 1}`); put(x, `m${n}`, next); } // 버리고 다시 등록
+      const got = x.draw(input()), expect = fresh(next); out[n % 2 ? 'safe' : 'keep'] += differ(got, expect); if (differ(got, prev) > 100) out.changed++; prev = got;
+      if (n === 60) { gone = await lose(x); out.copied.push(differ(x.draw(input()), got)); }
+      if (n % 20 === 0) out.live.push([x.inspect().resources.liveCount, x.inspect().resources.liveBytes].join());
+    }
+    { // 틀린 자료: 권하는 순서면 옛 그림이 그대로 남는다
+      let threw = false; try { put(x, 'broken', new Float32Array(18).fill(NaN)); } catch (e) { threw = e instanceof TypeError; }
+      out.refused = (out.refused ?? true) && threw && differ(x.draw(input()), prev) === 0;
+    }
+    { // 같은 이름을 그대로 쓰는 순서
+      const same = blob(mulberry(999), 30); for (const k of ['rock', 'twin']) x.assets.dropKind(k); x.assets.retireMesh('m60'); put(x, 'm60', same); out.keep += differ(x.draw(input()), fresh(same));
+    }
+    const r = must(x.host.shutdown()); out.closed.push(x.debug.counters().deviceObjects, held(x) - gone, r.unreleased ?? r.orphanCount ?? 0); out.gone = gone;
+  }
+  return out;
+}
+
 /** 실패한 뒤에도 이어서 바르게 그리는가, 잘못 쓰면 거절하는가, 닫으면 다 돌려주는가 */
 export async function faults() {
   const out = {}, scene = { fog: [8, 60] }, box = { shape: 'box', size: [1, 1, 1], color: 0xff8800 };
